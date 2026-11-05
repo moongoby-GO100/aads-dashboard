@@ -38,3 +38,13 @@ duplicate builds: `8643a17e` (#419, #420) and `ca252ef09674` (#425, #426). Pass
 when the launching shell went away; the docker client disconnecting cancels the build.
 Launch it so it survives the caller, and verify the run reached `success` in
 `deploy_runs` rather than assuming.
+
+<!-- BEGIN:nextjs-agent-rules -->
+
+# This is NOT the Next.js you know
+
+This version has breaking changes — APIs, conventions, and file structure may all differ from your training data. Read the relevant guide in `node_modules/next/dist/docs/` (resolved from this file's directory; in monorepos the `next` package may not be visible from the repo root) before writing any code. Heed deprecation notices.
+
+This block is written and re-added by `next dev` — verify at `node_modules/next/dist/server/lib/generate-agent-files.js`. Removing it from a diff only re-creates the uncommitted change; committing it with your work keeps the tree clean.
+
+<!-- END:nextjs-agent-rules -->
