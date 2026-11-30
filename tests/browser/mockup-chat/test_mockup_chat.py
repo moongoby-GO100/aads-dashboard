@@ -20,11 +20,10 @@ import zlib
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
-from playwright.sync_api import sync_playwright
+from strict_mock import StrictMock, HttpError, REVIEW_1
 
 DIST = Path(os.environ.get("MOCKUP_HARNESS_OUT", "/tmp/mockup-harness-dist"))
-EVIDENCE = Path(sys.argv[1] if len(sys.argv) > 1 else "/tmp/mockup-evidence")
-EVIDENCE.mkdir(parents=True, exist_ok=True)
+EVIDENCE = Path(sys.argv[1] if __name__ == "__main__" and len(sys.argv) > 1 else "/tmp/mockup-evidence")
 
 HARNESS_ORIGIN = "http://harness.local"
 ALLOWED_ORIGINS = {HARNESS_ORIGIN}   # 하니스는 별도 로컬 서버 없이 이 가상 origin 에서만 응답한다
@@ -108,6 +107,9 @@ class Api:
     """Playwright route 로 응답하는 모의 서버. 메서드·경로·본문이 계약과 다르면 4xx + violations 기록."""
 
     def __init__(self):
+        self.gate = StrictMock()
+        self.gate.agent_reports_new_revision(REVIEW_1)
+        self.approval_writes = []  # 승인 성공 후에만 기록; 요청 시도와 구분
         self.writes = []              # (메서드, 경로) — GET/OPTIONS 외 모든 요청
         self.bodies = []              # (경로, 파싱된 JSON 본문) — 계약을 통과한 쓰기 요청만
         self.requests = []
@@ -257,9 +259,15 @@ class Api:
             wrong.append("idempotency_key 가 UUID 가 아님")
         if wrong:
             return self._violation(route, "approve: 본문 불일치 " + "; ".join(wrong), 409)
+        # 실제 브라우저 하니스에서도 동일한 자산→최신 문서→완결성 게이트를 거친다.
+        try:
+            self.gate.approval_gate(self.gate.heads[REVIEW_1].revisions[-1])
+        except HttpError as exc:
+            return self._ok(route, {"detail": {"code": exc.code, **exc.extra}}, status=exc.status)
         self.bodies.append((f"{MR}/{REV_ID_A}/approve", body))
         if self.fail_approve:
             return self._ok(route, {"detail": {"code": "stale_revision", "latest_revision": 3}}, status=self.fail_approve)
+        self.approval_writes.append(body.copy())
         self.status_a = "approved"
         return self._ok(route, {"review_id": REV_ID_A, "status": "approved", "revision_id": body["revision_id"]})
 
@@ -420,6 +428,31 @@ def run_selftest(browser):
         print("selftest: PASS (egress abort, 메서드/경로/본문 4xx)")
     finally:
         ctx.close()
+
+
+def run_gate_rejections(browser):
+    """브라우저 fetch가 실제 Api._approve를 호출하고 거절 시 승인 쓰기 0건을 확인한다."""
+    for variant, status, code in (("stale_docs", 409, "document_revision_stale"),
+                                  ("no_evidence", 422, "missing_artifacts"),
+                                  ("spec_only", 422, "missing_artifacts"),
+                                  ("tampered", 409, "asset_tampered")):
+        api = Api()
+        api.gate.agent_reports_new_revision(REVIEW_1, variant=variant)
+        ctx, page, blocked = open_page(browser, 1440, 1000, False, api)
+        try:
+            body = {"revision_id": REV_A2, "manifest_hash": HASH[REV_A2],
+                    "expected_generation": GENERATION_A0, "confirm": True,
+                    "idempotency_key": SAVED_MESSAGE_ID}
+            result = page.evaluate("""async ([path, body]) => {
+                const r = await fetch(path, {method: 'POST', headers: {'content-type': 'application/json'}, body: JSON.stringify(body)});
+                return [r.status, await r.json()];
+            }""", [f"/api/v1{MR}/{REV_ID_A}/approve", body])
+            assert result[0] == status and result[1]["detail"]["code"] == code, result
+            assert api.approval_writes == [] and api.bodies == []
+            assert api.status_a == "review_ready"
+            assert_clean(ctx, api, blocked)
+        finally:
+            ctx.close()
 
 
 def assert_raises(fn, message):
@@ -600,12 +633,15 @@ def run_recovery(browser, label, width, height, mobile):
 
 
 def main():
+    from playwright.sync_api import sync_playwright
+    EVIDENCE.mkdir(parents=True, exist_ok=True)
     assert (DIST / "bundle.js").exists(), "먼저 vite build 로 하니스를 만들어야 합니다"
     with sync_playwright() as p:
         browser = p.chromium.launch()
         try:
             run_selftest(browser)
-            for label, w, h, mobile in (("desktop", 1280, 800, False), ("mobile", 390, 844, True)):
+            run_gate_rejections(browser)
+            for label, w, h, mobile in (("desktop", 1440, 1000, False), ("mobile", 390, 844, True)):
                 api = run_flow(browser, label, w, h, mobile)
                 run_change_reapprove(browser, label, w, h, mobile)
                 run_recovery(browser, label, w, h, mobile)
