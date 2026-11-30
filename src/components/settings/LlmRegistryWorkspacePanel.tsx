@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useState } from "react";
 
+import { registryModelList, type RegistryOrderModel } from "@/lib/modelRegistryOrder";
 import { api } from "@/lib/api";
 import { ModelReleaseDate, DiscoveryRunStatus, latestDiscoveryRuns, type DiscoveryRun, type ReleaseMetadata } from "./LlmMetadata";
 import { ModelActivationStatus, type ActivationModel } from "./ModelActivationStatus";
@@ -57,7 +58,7 @@ interface LlmModelSummaryResponse {
   normalized_providers: Record<string, number>;
 }
 
-interface LlmRegistryModel extends ReleaseMetadata, ActivationModel {
+interface LlmRegistryModel extends ReleaseMetadata, ActivationModel, RegistryOrderModel {
   provider: string;
   model_id: string;
   display_name?: string;
@@ -167,6 +168,7 @@ export default function LlmRegistryWorkspacePanel() {
   const [providerTimeline, setProviderTimeline] = useState<Record<string, ProviderTimelineItem[]>>({});
   const [providerLoading, setProviderLoading] = useState<Record<string, boolean>>({});
   const [expandedProviders, setExpandedProviders] = useState<Record<string, boolean>>({});
+  const [showUnavailable, setShowUnavailable] = useState<Record<string, boolean>>({});
   const [loading, setLoading] = useState(true);
   const [syncing, setSyncing] = useState(false);
   const [msg, setMsg] = useState("");
@@ -276,6 +278,11 @@ export default function LlmRegistryWorkspacePanel() {
         };
       });
   }, [keysByProvider, providerModels, summary]);
+
+  const modelLists = useMemo(() => Object.fromEntries(
+    Object.entries(providerModels).map(([provider, models]) =>
+      [provider, registryModelList(models, !!showUnavailable[provider])]),
+  ), [providerModels, showUnavailable]);
 
   const normalizedEntries = useMemo(
     () => Object.entries(summary?.normalized_providers || {}),
@@ -572,16 +579,24 @@ export default function LlmRegistryWorkspacePanel() {
                       <h4 className="text-sm font-bold" style={{ color: "var(--text-primary)" }}>발견된 모델 · 검증 상태</h4>
                       {providerLoading[provider.provider] && <span className="text-xs" style={{ color: "var(--text-secondary)" }}>로딩 중...</span>}
                     </div>
+                    {(modelLists[provider.provider]?.unavailableCount || 0) > 0 && (
+                      <button type="button" className="text-xs mb-3 underline"
+                        aria-expanded={!!showUnavailable[provider.provider]}
+                        onClick={() => setShowUnavailable(prev => ({ ...prev, [provider.provider]: !prev[provider.provider] }))}>
+                        실행 불가 모델 {(modelLists[provider.provider]?.unavailableCount || 0)}개 {showUnavailable[provider.provider] ? "접기" : "보기"}
+                      </button>
+                    )}
                     <div className="flex flex-wrap gap-2">
-                      {(providerModels[provider.provider] || []).length === 0 ? (
-                        <span className="text-xs" style={{ color: "var(--text-secondary)" }}>등록된 모델이 없습니다.</span>
+                      {(modelLists[provider.provider]?.models || []).length === 0 ? (
+                        <span className="text-xs" style={{ color: "var(--text-secondary)" }}>표시할 실행 가능 모델이 없습니다.</span>
                       ) : (
-                        (providerModels[provider.provider] || []).map((model) => (
+                        (modelLists[provider.provider]?.models || []).map((model) => (
                           <div key={model.model_id} className="min-w-0 max-w-full break-words px-3 py-2 rounded-lg text-xs" style={{ background: "var(--bg-hover)", border: "1px solid var(--border)" }}>
                             <div className="font-semibold" style={{ color: "var(--text-primary)" }}>{model.display_name || model.model_id}</div>
                             <ModelActivationStatus model={model} />
                             <div style={{ color: "var(--text-secondary)" }}>{formatCostLabel(model)}</div>
                             <ModelReleaseDate model={model} />
+                            {!model.release_date && <div style={{ color: "var(--text-secondary)" }}>정렬 기준: 최초 발견 {toKst(model.first_seen_at)}</div>}
                             <div className="flex flex-wrap gap-1 mt-1">
                               {model.supports_coding && <span className="px-1.5 py-0.5 rounded" style={{ background: "rgba(14,165,233,0.12)", color: "#0ea5e9" }}>coding</span>}
                               {model.supports_thinking && <span className="px-1.5 py-0.5 rounded" style={{ background: "rgba(249,115,22,0.12)", color: "#f97316" }}>thinking</span>}
