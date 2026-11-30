@@ -2,7 +2,8 @@
 
 import { useCallback, useEffect, useMemo, useState } from "react";
 
-import { registryModelList, type RegistryOrderModel } from "@/lib/modelRegistryOrder";
+import { type RegistryOrderModel } from "@/lib/modelRegistryOrder";
+import { isDefaultHiddenProvider, providerModelList } from "@/lib/registryHiddenProviders";
 import { api } from "@/lib/api";
 import { ModelReleaseDate, DiscoveryRunStatus, latestDiscoveryRuns, type DiscoveryRun, type ReleaseMetadata } from "./LlmMetadata";
 import { ModelActivationStatus, type ActivationModel } from "./ModelActivationStatus";
@@ -169,6 +170,7 @@ export default function LlmRegistryWorkspacePanel() {
   const [providerLoading, setProviderLoading] = useState<Record<string, boolean>>({});
   const [expandedProviders, setExpandedProviders] = useState<Record<string, boolean>>({});
   const [showUnavailable, setShowUnavailable] = useState<Record<string, boolean>>({});
+  const [showHiddenProvider, setShowHiddenProvider] = useState<Record<string, boolean>>({});
   const [loading, setLoading] = useState(true);
   const [syncing, setSyncing] = useState(false);
   const [msg, setMsg] = useState("");
@@ -281,8 +283,8 @@ export default function LlmRegistryWorkspacePanel() {
 
   const modelLists = useMemo(() => Object.fromEntries(
     Object.entries(providerModels).map(([provider, models]) =>
-      [provider, registryModelList(models, !!showUnavailable[provider])]),
-  ), [providerModels, showUnavailable]);
+      [provider, providerModelList(provider, models, !!showUnavailable[provider], !!showHiddenProvider[provider])]),
+  ), [providerModels, showUnavailable, showHiddenProvider]);
 
   const normalizedEntries = useMemo(
     () => Object.entries(summary?.normalized_providers || {}),
@@ -579,6 +581,15 @@ export default function LlmRegistryWorkspacePanel() {
                       <h4 className="text-sm font-bold" style={{ color: "var(--text-primary)" }}>발견된 모델 · 검증 상태</h4>
                       {providerLoading[provider.provider] && <span className="text-xs" style={{ color: "var(--text-secondary)" }}>로딩 중...</span>}
                     </div>
+                    {isDefaultHiddenProvider(provider.provider) && (showHiddenProvider[provider.provider] || (modelLists[provider.provider]?.hiddenCount || 0) > 0) && (
+                      <button type="button" className="text-xs mb-3 mr-3 underline"
+                        aria-expanded={!!showHiddenProvider[provider.provider]}
+                        onClick={() => setShowHiddenProvider(prev => ({ ...prev, [provider.provider]: !prev[provider.provider] }))}>
+                        {showHiddenProvider[provider.provider]
+                          ? `${provider.display_name} 모델 숨기기`
+                          : `${provider.display_name} 모델 ${modelLists[provider.provider]?.hiddenCount || 0}개 숨김 — 보기`}
+                      </button>
+                    )}
                     {(modelLists[provider.provider]?.unavailableCount || 0) > 0 && (
                       <button type="button" className="text-xs mb-3 underline"
                         aria-expanded={!!showUnavailable[provider.provider]}
