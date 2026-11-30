@@ -9,6 +9,7 @@ import React, { useState, useEffect, useLayoutEffect, useRef, startTransition, u
 import { createPortal } from "react-dom";
 import ChatInput, { ChatInputHandle } from "./ChatInput";
 import ChatSidebar from "./ChatSidebar";
+import SessionEffortControl from "./SessionEffortControl";
 import ChatArtifactPanel from "./ChatArtifactPanel";
 import { ChatModelSaveQueue, saveChatModelFenced } from "@/lib/chatModelSave";
 import { readCache as readModelRegistryCache, writeCache as writeModelRegistryCache } from "@/lib/modelRegistry";
@@ -4452,6 +4453,7 @@ export default function ChatPage() {
   const [workspaceSessionLoading, setWorkspaceSessionLoading] = useState<Record<string, boolean>>({});
   const [workspaceSessionErrors, setWorkspaceSessionErrors] = useState<Record<string, string | null>>({});
   const [activeSession, setActiveSession] = useState<ChatSession | null>(null);
+  const [effortCompletion, setEffortCompletion] = useState<Record<string, number>>({});
   const [messages, setMessagesState] = useState<ChatMessage[]>([]);
   const messagesSnapshotRef = useRef(messages);
   messagesSnapshotRef.current = messages;
@@ -5754,6 +5756,9 @@ export default function ChatPage() {
   const markExecutionSettled = useCallback((sessionId?: string | null, executionId?: string | null) => {
     const key = settledExecutionKey(sessionId, executionId);
     if (!key) return;
+    if (!completedExecutionKeysRef.current.has(key) && sessionId) {
+      setEffortCompletion(previous => ({ ...previous, [sessionId]: (previous[sessionId] || 0) + 1 }));
+    }
     completedExecutionKeysRef.current.add(key);
     if (completedExecutionKeysRef.current.size > COMPLETION_ALERT_DEDUPE_MAX) {
       const [oldest] = completedExecutionKeysRef.current;
@@ -12751,6 +12756,8 @@ export default function ChatPage() {
               </option>
             ))}
           </select>
+
+          <SessionEffortControl sessionId={activeSession?.id ?? null} completion={activeSession ? effortCompletion[activeSession.id] || 0 : 0} />
 
           {modelSaveState?.status === "saving" && <span role="status">모델 저장 중 · 완료 후 전송할 수 있습니다.</span>}
           {modelSaveState?.status === "error" && <span role="alert">
