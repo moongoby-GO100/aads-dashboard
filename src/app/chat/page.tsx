@@ -10,6 +10,9 @@ import { createPortal } from "react-dom";
 import ChatInput, { ChatInputHandle } from "./ChatInput";
 import ChatSidebar from "./ChatSidebar";
 import SessionEffortControl from "./SessionEffortControl";
+import InterruptReceiptCard from "./InterruptReceiptCard";
+import { useInterruptLifecycle } from "./useInterruptLifecycle";
+import type { InterruptLifecycleItem } from "@/lib/chat/interruptLifecycle";
 import ChatArtifactPanel from "./ChatArtifactPanel";
 import { ChatModelSaveQueue, saveChatModelFenced } from "@/lib/chatModelSave";
 import { readCache as readModelRegistryCache, writeCache as writeModelRegistryCache } from "@/lib/modelRegistry";
@@ -2926,6 +2929,8 @@ interface MessageItemProps {
   onCancelPendingInterrupt?: (messageId: string) => void;
   /** 잘못 보낸 지시 회수 — 실행 중단 + 대화에서 내림 */
   onRetractMessage?: (messageId: string) => void;
+  /** 서버 스냅샷 기반 추가 지시 접수 카드 */
+  interruptLifecycle?: InterruptLifecycleItem;
   /** 이 답변이 올린 승인 대기 — 버블 아래에 승인/추가지시 버튼으로 붙는다 */
   bubbleApprovals?: Array<{
     id: string; tool: string; summary: string; at: string; risk?: string;
@@ -2956,7 +2961,7 @@ const MessageItem = memo(function MessageItem({
   onViewportTarget,
   screenSize, mobileFontPx,
   appliedInterrupts, interruptUnresolved = false, onJumpToMessage, onResendInterrupt,
-  onApplyPendingInterrupt, onCancelPendingInterrupt, onRetractMessage,
+  onApplyPendingInterrupt, onCancelPendingInterrupt, onRetractMessage, interruptLifecycle,
   bubbleApprovals, approvalBusyId, approvalErrors, onDismissApprovalError, onRefreshApprovals, onDecideApproval, onOpenApproval, onExtraInstruction,
   bubbleVaultCards, onDismissVaultCard,
 }: MessageItemProps) {
@@ -3896,6 +3901,7 @@ const MessageItem = memo(function MessageItem({
             {new Date(msg.created_at).toLocaleTimeString("ko-KR", { timeZone: "Asia/Seoul", hour: "2-digit", minute: "2-digit" })}
           </div>
         )}
+        {msg.role === "user" && interruptLifecycle && <InterruptReceiptCard item={interruptLifecycle} />}
         {placeholderStatus && isActiveStreamingPlaceholder && (
           <div style={{ display: "flex", alignItems: "center", gap: "6px", marginTop: "4px", marginLeft: "4px" }}>
             <span style={{
@@ -4454,6 +4460,7 @@ export default function ChatPage() {
   const [workspaceSessionErrors, setWorkspaceSessionErrors] = useState<Record<string, string | null>>({});
   const [activeSession, setActiveSession] = useState<ChatSession | null>(null);
   const [effortCompletion, setEffortCompletion] = useState<Record<string, number>>({});
+  const { map: interruptLifecycleMap, refresh: refreshInterruptLifecycle } = useInterruptLifecycle(activeSession?.id);
   const [messages, setMessagesState] = useState<ChatMessage[]>([]);
   const messagesSnapshotRef = useRef(messages);
   messagesSnapshotRef.current = messages;
@@ -8612,6 +8619,7 @@ export default function ChatPage() {
             ));
           }
           void recordPendingDirectiveSent(interruptContent, activeSessionObjRef.current?.id || "");
+          refreshInterruptLifecycle();
           void chatApi<{ messages: ChatMessage[]; has_more: boolean; next_cursor: string | null }>(
             `/chat/messages?session_id=${activeSessionObjRef.current?.id}&limit=10&include_streaming=true`
           )
@@ -8976,6 +8984,7 @@ export default function ChatPage() {
           if (isStale()) break;
           if (parsedEvent.status !== "applied") continue;
           const ev = parsedEvent.event.legacy;
+          if (String(ev.type || "").startsWith("interrupt_")) refreshInterruptLifecycle();
           let sseError: Error | null = null;
           try {
             // P0-FIX: heartbeat도 timeout 리셋 — 도구 30s+ 실행 시 연결 유지 필수
@@ -13349,6 +13358,7 @@ export default function ChatPage() {
                     onApplyPendingInterrupt={applyPendingInterrupt}
                     onCancelPendingInterrupt={cancelOnePendingInterrupt}
                     onRetractMessage={retractMessage}
+                    interruptLifecycle={interruptLifecycleMap[msg.id]}
                     bubbleApprovals={approvalsByMessage.get(msg.id)}
                     bubbleVaultCards={vaultCardsByMessage.get(msg.id)}
                     onDismissVaultCard={dismissVaultCard}
