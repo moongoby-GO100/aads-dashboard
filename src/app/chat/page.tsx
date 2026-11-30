@@ -12553,7 +12553,7 @@ export default function ChatPage() {
             display: "flex",
             alignItems: "center",
             gap: screenSize === "mobile" ? "6px" : "10px",
-            flexWrap: screenSize === "mobile" ? "wrap" : "nowrap",
+            flexWrap: "wrap",
             flexShrink: 0,
           }}
         >
@@ -12567,8 +12567,8 @@ export default function ChatPage() {
                 cursor: "pointer",
                 color: "var(--ct-text2)",
                 fontSize: "20px",
-                width: "42px",
-                height: "42px",
+                width: "44px",
+                height: "44px",
                 padding: "0",
               }}
             >
@@ -12596,6 +12596,7 @@ export default function ChatPage() {
           {/* Session title */}
           <div style={{ flex: 1, minWidth: 0 }}>
             <div
+              title={activeSession?.title || "새 대화를 시작하세요"}
               style={{
                 fontWeight: 600,
                 fontSize: screenSize === "mobile" ? "17px" : "14px",
@@ -12622,8 +12623,8 @@ export default function ChatPage() {
                 aria-label="채팅 글씨 줄이기"
                 title="채팅 글씨 줄이기"
                 style={{
-                  minWidth: "42px",
-                  height: "42px",
+                  minWidth: "44px",
+                  height: "44px",
                   padding: "0 8px",
                   borderRadius: "8px",
                   border: "1px solid var(--ct-border)",
@@ -12644,8 +12645,8 @@ export default function ChatPage() {
                 aria-label="채팅 글씨 키우기"
                 title="채팅 글씨 키우기"
                 style={{
-                  minWidth: "42px",
-                  height: "42px",
+                  minWidth: "44px",
+                  height: "44px",
                   padding: "0 8px",
                   borderRadius: "8px",
                   border: "1px solid var(--ct-border)",
@@ -12670,7 +12671,7 @@ export default function ChatPage() {
               title="모바일 설정"
               style={{
                 minWidth: "46px",
-                height: "42px",
+                height: "44px",
                 padding: "0 10px",
                 borderRadius: "8px",
                 border: "1px solid var(--ct-border)",
@@ -12695,7 +12696,7 @@ export default function ChatPage() {
                   width: "100%",
                   paddingTop: "8px",
                 }
-              : { display: "contents" }}
+              : { display: "flex", flexWrap: "wrap", alignItems: "center", gap: "8px", width: "100%", minWidth: 0 }}
           >
           {/* Role selector */}
           <select

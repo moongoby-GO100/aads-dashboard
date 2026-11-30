@@ -36,10 +36,20 @@ export function effortStatus(value: SessionEffort): string {
 type Entry = { value?: SessionEffort; choice?: string; busy: boolean; error?: string };
 type Request = <T>(path: string, options?: RequestInit) => Promise<T>;
 export class SessionEffortStore {
+  private readonly empty: Entry = { busy: false };
+  private listeners = new Set<() => void>();
+  subscribe = (listener: () => void) => {
+    this.listeners.add(listener);
+    return () => { this.listeners.delete(listener); };
+  };
+  private notify() {
+    this.changed();
+    this.listeners.forEach(listener => listener());
+  }
   private entries = new Map<string, Entry>();
   private refreshAfterSave = new Set<string>();
   private revisions = new Map<string, number>();
-  get(id: string): Entry { return this.entries.get(id) || { busy: false }; }
+  get(id: string): Entry { return this.entries.get(id) || this.empty; }
   constructor(private request: Request, private changed: () => void) {}
   async load(id: string) {
     if (this.get(id).busy) { this.refreshAfterSave.add(id); return; }
@@ -53,14 +63,14 @@ export class SessionEffortStore {
       if (this.revisions.get(id) !== revision) return;
       this.entries.set(id, { ...this.get(id), error: "추론 강도를 불러오지 못했습니다." });
     }
-    this.changed();
+    this.notify();
   }
   async save(id: string, choice: EffortChoice) {
     const previous = this.get(id);
     if (!previous.value || previous.busy) return;
     this.revisions.set(id, (this.revisions.get(id) || 0) + 1);
     this.entries.set(id, { ...previous, choice, busy: true, error: undefined });
-    this.changed();
+    this.notify();
     try {
       const value = await this.request<SessionEffort>(`/chat/sessions/${encodeURIComponent(id)}/effort`, {
         method: "PUT", body: JSON.stringify(effortBody(choice)),
@@ -69,7 +79,7 @@ export class SessionEffortStore {
     } catch {
       this.entries.set(id, { ...previous, busy: false, error: "추론 강도 저장에 실패하여 이전 값으로 되돌렸습니다." });
     }
-    this.changed();
+    this.notify();
     if (this.refreshAfterSave.delete(id)) await this.load(id);
   }
 }

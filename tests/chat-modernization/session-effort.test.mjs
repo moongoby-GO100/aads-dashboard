@@ -61,3 +61,17 @@ test('completion during save queues one refresh after PUT finishes', async () =>
   pending.resolve({...base,mode:'manual',level:'high'}); await saving;
   assert.equal(reads,2); assert.equal(store.get('a').value.latest_execution.effective_effort,'high');
 });
+test('external snapshots notify React after a successful GET and remain stable between changes', async () => {
+  const store = new SessionEffortStore(async () => base, () => {});
+  assert.equal(store.get('a'), store.get('a'));
+  let notifications = 0;
+  const unsubscribe = store.subscribe(() => notifications++);
+  const initial = store.get('a');
+  await store.load('a');
+  assert.notEqual(store.get('a'), initial);
+  assert.equal(store.get('a').choice, 'auto');
+  assert.equal(notifications, 1);
+  unsubscribe();
+  await store.load('b');
+  assert.equal(notifications, 1);
+});
