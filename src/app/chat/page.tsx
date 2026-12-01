@@ -6543,6 +6543,16 @@ export default function ChatPage() {
     }
   }, [cacheWorkspaceSessions]);
 
+  // 접힌 워크스페이스도 최초 세션 목록을 확보하여 승인 합계에 포함한다.
+  const approvalWorkspaceLoads = useRef(new Set<string>());
+  useEffect(() => {
+    for (const workspace of workspaces) {
+      if (sidebarSessionsByWorkspace[workspace.id] || approvalWorkspaceLoads.current.has(workspace.id)) continue;
+      approvalWorkspaceLoads.current.add(workspace.id);
+      void loadSidebarWorkspaceSessions(workspace.id);
+    }
+  }, [workspaces, sidebarSessionsByWorkspace, loadSidebarWorkspaceSessions]);
+
   const toggleSidebarWorkspace = useCallback((workspaceId: string) => {
     setExpandedWorkspaceIds((prev) => {
       const expanded = prev.includes(workspaceId);
@@ -12550,6 +12560,7 @@ export default function ChatPage() {
         workspaces={workspaces} activeWs={activeWs} onWorkspaceToggle={toggleSidebarWorkspace}
         expandedWorkspaceIds={expandedWorkspaceIds}
         workspaceSessions={sidebarSessionsByWorkspace}
+        approvalDecisionTick={approvalDecisionTick}
         workspaceSessionLoading={workspaceSessionLoading}
         workspaceSessionErrors={workspaceSessionErrors}
         filteredSessions={filteredSessions}

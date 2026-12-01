@@ -1,6 +1,8 @@
 "use client";
-import { memo, RefObject, useCallback, useEffect, useMemo, useState, type CSSProperties } from "react";
+import { memo, RefObject, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import Link from "next/link";
+import ApprovalCountBadge from "./ApprovalCountBadge";
+import { countPendingApprovals, workspaceApprovalCount } from "@/lib/sidebarApprovals";
 import { syncTokenCookieFromStorage } from "@/lib/auth";
 import { emitSessionAttentionChange } from "@/lib/sessionAttention";
 import { chatApi } from "./api";
@@ -108,6 +110,7 @@ export interface ChatSidebarProps {
   onWorkspaceToggle: (workspaceId: string) => void;
   expandedWorkspaceIds: string[];
   workspaceSessions: Record<string, ChatSession[]>;
+  approvalDecisionTick?: number;
   workspaceSessionLoading: Record<string, boolean>;
   workspaceSessionErrors: Record<string, string | null>;
   filteredSessions: ChatSession[];
@@ -143,7 +146,7 @@ const ChatSidebar = memo(function ChatSidebar(props: ChatSidebarProps) {
     activeSession, onSessionSelect, isInitialLoadRef,
     onSessionContextMenu, search, setSearch,
     createSession, deleteSession, deleteWorkspace, renameWorkspace, setShowAddProject, theme, toggleTheme,
-    tagFilter, setTagFilter, allTags,
+    tagFilter, setTagFilter, allTags, approvalDecisionTick = 0,
   } = props;
 
   const showLeftSidebar = screenSize === "desktop" ? leftOpen : mobileOverlay === "sidebar";
@@ -152,6 +155,33 @@ const ChatSidebar = memo(function ChatSidebar(props: ChatSidebarProps) {
     working_count: 0,
     completed_unread_count: 0,
   });
+
+  const [approvalCounts, setApprovalCounts] = useState<Record<string, number>>({});
+  const approvalRequest = useRef(0);
+  useEffect(() => {
+    let disposed = false;
+    const refresh = async () => {
+      const request = ++approvalRequest.current;
+      try {
+        const response = await chatApi<{ pending: Array<{ requested_by?: string | null }> }>("/approvals/pending?limit=200", { signal: new AbortController().signal }, { softAuth: true });
+        if (!disposed && request === approvalRequest.current) {
+          setApprovalCounts(countPendingApprovals(response.pending));
+        }
+      } catch (error) {
+        console.warn("사이드바 승인 목록 조회 실패", error);
+      }
+    };
+    const onRefresh = () => { void refresh(); };
+    const initial = window.setTimeout(onRefresh, 0);
+    const timer = window.setInterval(onRefresh, 30_000);
+    window.addEventListener("focus", onRefresh);
+    return () => {
+      disposed = true;
+      window.clearTimeout(initial);
+      window.clearInterval(timer);
+      window.removeEventListener("focus", onRefresh);
+    };
+  }, [approvalDecisionTick]);
 
   const publishAttention = useCallback((next: SessionAttentionSummary) => {
     setAttention(next);
@@ -504,6 +534,7 @@ const ChatSidebar = memo(function ChatSidebar(props: ChatSidebarProps) {
                     onClick={() => onWorkspaceToggle(ws.id)}
                     style={{
                       flex: 1,
+                      minWidth: 0,
                       textAlign: "left",
                       padding: "7px 10px",
                       fontSize: "11px",
@@ -525,7 +556,8 @@ const ChatSidebar = memo(function ChatSidebar(props: ChatSidebarProps) {
                     }}
                   >
                     <span>{ws.icon || "📁"}</span>
-                    <span style={{ flex: 1 }}>{ws.display_name || ws.name}</span>
+                    <span style={{ flex: 1, minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{ws.display_name || ws.name}</span>
+                    {!expandedWorkspaceIds.includes(ws.id) && <ApprovalCountBadge count={workspaceApprovalCount(workspaceSessions[ws.id] || [], approvalCounts)} />}
                     <span style={{ fontSize: "10px" }}>
                       {expandedWorkspaceIds.includes(ws.id) ? "▾" : "▸"}
                     </span>
@@ -695,9 +727,10 @@ const ChatSidebar = memo(function ChatSidebar(props: ChatSidebarProps) {
                                 aria-label={status.title}
                               />
                               {s.pinned && <span style={{ fontSize: "10px", flexShrink: 0 }}>📌</span>}
-                              <span style={{ overflow: "hidden", textOverflow: "ellipsis" }}>
+                              <span style={{ flex: 1, minWidth: 0, overflow: "hidden", textOverflow: "ellipsis" }}>
                                 {s.title || "새 대화"}
                               </span>
+                              <ApprovalCountBadge count={approvalCounts[s.id] || 0} />
                             </div>
                             <div
                               style={{
