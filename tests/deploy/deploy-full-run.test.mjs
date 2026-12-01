@@ -186,6 +186,9 @@ function runDeploy({ env = {}, setup = () => {}, args = [] } = {}) {
     git(source, "add", "-A");
     git(source, "commit", "-q", "-m", "sandbox deploy.sh");
     git(source, "push", "-q", state, "HEAD:refs/heads/release-test");
+    // origin/main 게이트: 샌드박스 릴리스 커밋이 origin(=state) main 에 포함되도록 맞춘다.
+    git(state, "config", "receive.denyCurrentBranch", "updateInstead");
+    git(source, "push", "-q", state, "HEAD:refs/heads/main");
     const full = git(source, "rev-parse", "HEAD");
     const short = full.slice(0, 12);
 

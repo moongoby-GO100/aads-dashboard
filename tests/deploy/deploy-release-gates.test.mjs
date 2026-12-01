@@ -58,7 +58,7 @@ case "$1" in
     case "$fmt" in
       *State.Status*) rd "state.$c" running; echo ;;
       "{{.Image}}") if [ -f "$FAKE_DIR/image.$c.fail" ]; then exit 1; fi; rd "image.$c" "${IMG}"; echo ;;
-      "{{.Config.Image}}") rd "cfgimage.$c" ""; echo ;;
+      "{{.Config.Image}}") if [ -f "$FAKE_DIR/cfgimage.$c.fail" ]; then exit 1; fi; rd "cfgimage.$c" ""; echo ;;
       *) echo ;;
     esac ;;
   image)
@@ -720,6 +720,99 @@ test("release source: commit missing from STATE object store, bad SHA format, un
   });
   assert.match(noState.stdout, /RC=1/);
   assert.match(noState.log, /STATE_DIR 를 쓸 수 없다/);
+});
+
+function runOriginGate({ prepare = () => {}, allowStale = false }) {
+  return withDir((dir) => {
+    const repos = makeRepos(dir);
+    const fakeDir = path.join(dir, "fake");
+    fs.mkdirSync(fakeDir, { recursive: true });
+    const live = (sha) => fs.writeFileSync(path.join(fakeDir, "cfgimage.aads-dashboard"), `aads-dashboard:${sha.slice(0, 12)}`);
+    prepare({ ...repos, live, fakeDir });
+    const r = harness(
+      dir,
+      `STATE_DIR='${repos.state}'; SOURCE_DIR='${repos.source}'; RELEASE_FULL_SHA=""; unset AADS_RELEASE_SHA
+BLUE_CONTAINER=aads-dashboard; GREEN_CONTAINER=aads-dashboard-green
+${allowStale ? "export AADS_ALLOW_STALE_RELEASE=1" : "unset AADS_ALLOW_STALE_RELEASE"}
+${fn("live_release_sha")}
+${fn("verify_release_source")}
+rc=0; verify_release_source || rc=$?
+echo "RC=$rc"`,
+    );
+    return { rc: Number(/RC=(\d+)/.exec(r.stdout)[1]), log: r.log };
+  });
+}
+const commitIn = (dir, name) => {
+  fs.writeFileSync(path.join(dir, name), name);
+  gitIn(dir, "add", "-A");
+  gitIn(dir, "commit", "-q", "-m", name);
+  return gitIn(dir, "rev-parse", "HEAD");
+};
+// STATE main 에 커밋을 추가하고 SOURCE 는 객체만 받아 둔다(HEAD 는 그대로).
+const advanceState = ({ state, source }, name = "two") => {
+  const sha = commitIn(state, name);
+  gitIn(source, "fetch", "-q", "origin");
+  return sha;
+};
+
+test("origin gate (a): HEAD == origin/main == live passes", () => {
+  const r = runOriginGate({ prepare: ({ source, live }) => live(gitIn(source, "rev-parse", "HEAD")) });
+  assert.equal(r.rc, 0, r.log);
+  assert.doesNotMatch(r.log, /FAIL/);
+});
+
+test("origin gate (b): HEAD behind origin/main tip but newer than live passes (concurrent runner deploy)", () => {
+  const r = runOriginGate({
+    prepare: (ctx) => {
+      const base = gitIn(ctx.source, "rev-parse", "HEAD");
+      const a = advanceState(ctx, "two");
+      gitIn(ctx.source, "merge", "-q", "--ff-only", a);
+      advanceState(ctx, "three"); // origin/main tip is now ahead of HEAD
+      ctx.live(base);
+    },
+  });
+  assert.equal(r.rc, 0, r.log);
+  assert.doesNotMatch(r.log, /FAIL/);
+});
+
+test("origin gate (c): HEAD is a proper ancestor of the live release -> blocked", () => {
+  const r = runOriginGate({ prepare: (ctx) => ctx.live(advanceState(ctx)) });
+  assert.equal(r.rc, 1);
+  assert.match(r.log, /운영 중인/);
+});
+
+test("origin gate (d): (c) + AADS_ALLOW_STALE_RELEASE=1 passes with WARN", () => {
+  const r = runOriginGate({ prepare: (ctx) => ctx.live(advanceState(ctx)), allowStale: true });
+  assert.equal(r.rc, 0, r.log);
+  assert.match(r.log, /WARN.*운영 중인/);
+});
+
+test("origin gate (e): commit not in origin/main is blocked even with AADS_ALLOW_STALE_RELEASE=1", () => {
+  const prepare = ({ source }) => {
+    commitIn(source, "local-only.txt");
+    gitIn(source, "push", "-q", "origin", "HEAD:refs/heads/side"); // STATE has the object, but main does not
+  };
+  for (const allowStale of [false, true]) {
+    const r = runOriginGate({ prepare, allowStale });
+    assert.equal(r.rc, 1);
+    assert.match(r.log, /origin\/main 에 포함되지 않는다/);
+  }
+});
+
+test("origin gate (f): fetch failure blocks the release", () => {
+  const r = runOriginGate({ prepare: ({ source, state }) => gitIn(source, "remote", "set-url", "origin", path.join(state, "nonexistent")) });
+  assert.equal(r.rc, 1);
+  assert.match(r.log, /fetch 실패/);
+});
+
+test("origin gate (g): live SHA unavailable (docker fails) warns and passes", () => {
+  const r = runOriginGate({
+    prepare: ({ fakeDir }) => {
+      for (const c of ["aads-dashboard", "aads-dashboard-green"]) fs.writeFileSync(path.join(fakeDir, `cfgimage.${c}.fail`), "");
+    },
+  });
+  assert.equal(r.rc, 0, r.log);
+  assert.match(r.log, /WARN: 운영 SHA 확인 불가/);
 });
 
 test("release source: SOURCE_DIR must be the repo top level", () => {

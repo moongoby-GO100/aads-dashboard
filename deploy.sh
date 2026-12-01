@@ -89,6 +89,29 @@ log() {
     printf '%s\n' "$line" >> "$DEPLOY_LOG_FILE"
 }
 
+# 운영 중인 릴리스 SHA 를 컨테이너 이미지 태그(aads-dashboard:<sha>)에서 읽는다.
+# nginx 가 가리키는 활성 슬롯만 조회하고, 판별이 불가능하면 두 슬롯 모두 조회한다. 유효한 SHA 만 한 줄씩 출력한다.
+live_release_sha() {
+    local blue="${BLUE_CONTAINER:-aads-dashboard}" green="${GREEN_CONTAINER:-aads-dashboard-green}"
+    local -a containers=("$blue" "$green")
+    if [ -n "${NGINX_UPSTREAM:-}" ] && [ -r "$NGINX_UPSTREAM" ] && [ -n "${GREEN_PORT:-}" ]; then
+        if grep -Eq "127\\.0\\.0\\.1:${GREEN_PORT} max_fails=3 fail_timeout=30s;$" "$NGINX_UPSTREAM"; then
+            containers=("$green")
+        else
+            containers=("$blue")
+        fi
+    fi
+    local c img tag
+    for c in "${containers[@]}"; do
+        img="$(timeout 30 docker inspect "$c" --format '{{.Config.Image}}' 2>/dev/null || true)"
+        tag="${img#aads-dashboard:}"
+        if [ "$tag" != "$img" ] && [[ "$tag" =~ ^[0-9a-f]{7,40}$ ]]; then
+            echo "$tag"
+        fi
+    done
+    return 0
+}
+
 # 릴리스 코드 출처(SOURCE_DIR)와 공유 상태(STATE_DIR)의 역할을 검증한다.
 # 더럽거나 오래된 공유 checkout 이 릴리스에 섞이는 것을 막는다: SOURCE_DIR 는 깨끗해야 하고,
 # 릴리스 SHA 는 정확히 SOURCE_DIR 의 HEAD 여야 하며, 빌드는 커밋된 객체(git archive)만 쓴다.
@@ -135,6 +158,35 @@ verify_release_source() {
     if ! timeout 30 git -C "$STATE_DIR" cat-file -e "${head}^{commit}" 2>/dev/null; then
         log "FAIL: 릴리스 커밋 ${head:0:12} 가 STATE_DIR 객체 저장소에 없다 — SOURCE_DIR 와 같은 저장소의 worktree 에서 실행하라"
         return 1
+    fi
+    # origin/main 게이트: 서버 로컬 main 이 origin/main 에 없는 채 배포된 사고(2026-11-30 deploy_runs #6273)를 코드로 차단한다.
+    # 원격 확인이 불가능하면 통과시키지 않는다. origin/main tip 보다 뒤처진 것 자체는 막지 않는다(러너 동시 배포 허용).
+    if ! timeout 60 git -C "$SOURCE_DIR" fetch --quiet origin main 2>/dev/null; then
+        log "FAIL: origin/main fetch 실패 — 원격 확인 불가 시 릴리스를 통과시키지 않는다"
+        return 1
+    fi
+    if ! timeout 30 git -C "$SOURCE_DIR" merge-base --is-ancestor "$head" origin/main 2>/dev/null; then
+        log "FAIL: 릴리스 커밋 ${head:0:12} 가 origin/main 에 포함되지 않는다 — origin/main 기준 깨끗한 worktree 에서 AADS_RELEASE_SHA 를 지정해 실행하라"
+        return 1
+    fi
+    # 운영 SHA 게이트: 운영 중인 릴리스보다 과거 커밋(진조상)으로 되돌리는 배포를 차단한다.
+    local live_tag live_full live_found=0
+    while IFS= read -r live_tag; do
+        [ -n "$live_tag" ] || continue
+        live_full="$(timeout 30 git -C "$SOURCE_DIR" rev-parse --verify "${live_tag}^{commit}" 2>/dev/null || true)"
+        [[ "$live_full" =~ ^[0-9a-f]{40}$ ]] || continue
+        live_found=1
+        if [ "$head" != "$live_full" ] && timeout 30 git -C "$SOURCE_DIR" merge-base --is-ancestor "$head" "$live_full" 2>/dev/null; then
+            if [ "${AADS_ALLOW_STALE_RELEASE:-}" = "1" ]; then
+                log "WARN: 릴리스 커밋 ${head:0:12} 가 운영 중인 ${live_full:0:12} 보다 과거 커밋이다 — AADS_ALLOW_STALE_RELEASE=1 로 의도적 롤백 허용"
+            else
+                log "FAIL: 릴리스 커밋 ${head:0:12} 가 운영 중인 ${live_full:0:12} 보다 과거 커밋이다 — 의도적 롤백이면 AADS_ALLOW_STALE_RELEASE=1"
+                return 1
+            fi
+        fi
+    done < <(live_release_sha)
+    if [ "$live_found" -eq 0 ]; then
+        log "WARN: 운영 SHA 확인 불가 — origin/main 조상 검사만 적용"
     fi
     export AADS_RELEASE_SHA="$requested"
     RELEASE_FULL_SHA="$head"
