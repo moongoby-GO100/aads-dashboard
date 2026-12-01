@@ -750,6 +750,15 @@ const DEFAULT_ROLE_OPTIONS = [
   { id: "RealTradingExpert", label: "Trading" },
 ];
 
+function isChatSendTargetAligned(
+  target: string | null | undefined,
+  hashSessionId: string | null,
+  messageSessionIds: string[],
+): boolean {
+  if (!target) return !hashSessionId && messageSessionIds.length === 0;
+  return hashSessionId === target && messageSessionIds.every((id) => id === target);
+}
+
 const LOCAL_MESSAGE_PREFIXES = ["tmp-", "ai-", "stopped-", "interrupt-"];
 type ChatToolEvent = NonNullable<ChatMessage["tools_called"]>[number];
 
@@ -4462,6 +4471,11 @@ export default function ChatPage() {
   const [effortCompletion, setEffortCompletion] = useState<Record<string, number>>({});
   const { map: interruptLifecycleMap, refresh: refreshInterruptLifecycle } = useInterruptLifecycle(activeSession?.id);
   const [messages, setMessagesState] = useState<ChatMessage[]>([]);
+  // Capture the committed list, independently of the session selected for loading.
+  const renderedMessageSessionIdsRef = useRef<string[]>([]);
+  useLayoutEffect(() => {
+    renderedMessageSessionIdsRef.current = [...new Set(messages.map((message) => message.session_id))];
+  }, [messages]);
   const messagesSnapshotRef = useRef(messages);
   messagesSnapshotRef.current = messages;
   const setMessages = useCallback((updater: React.SetStateAction<ChatMessage[]>) => {
@@ -6962,6 +6976,8 @@ export default function ChatPage() {
   // ── Load sessions on workspace change (restore last session from localStorage) ──
   useEffect(() => {
     if (!activeWs) return;
+    let cancelled = false;
+    const isCurrent = () => !cancelled && activeWsRef.current === activeWs;
     localStorage.setItem("aads-chat-activeWs", activeWs);
     // BUG-2 FIX: 초기 로드 시에는 세션/메시지 초기화 생략 (새로고침 시 세션 유지)
     const isInitial = initialWsLoadRef.current;
@@ -6975,6 +6991,7 @@ export default function ChatPage() {
     }
     chatApi<ChatSession[]>(`/chat/sessions?workspace_id=${activeWs}`)
       .then(async (loaded) => {
+        if (!isCurrent()) return;
         setSessions(loaded);
         cacheWorkspaceSessions(activeWs, loaded);
         setExpandedWorkspaceIds((prev) => prev.includes(activeWs) ? prev : [...prev, activeWs]);
@@ -6992,6 +7009,7 @@ export default function ChatPage() {
         if (savedSid && !match) {
           try {
             const directSession = await chatApi<ChatSession>(`/chat/sessions/${savedSid}`);
+            if (!isCurrent()) return;
             if (directSession && directSession.workspace_id === activeWs) {
               loaded.unshift(directSession);
               setSessions([directSession, ...loaded.filter(s => s.id !== directSession.id)]);
@@ -7003,6 +7021,9 @@ export default function ChatPage() {
             // 세션이 삭제된 경우 무시하고 fallback
           }
         }
+        if (!isCurrent()) return;
+        // An explicit hash for another workspace must never fall back to this list.
+        if (hashSid && !match) return;
         // BUG-2 FIX: updated_at 기준 정렬 후 최신 세션 선택
         const sorted = [...loaded].sort((a, b) =>
           new Date(b.updated_at || b.created_at).getTime() - new Date(a.updated_at || a.created_at).getTime()
@@ -7011,12 +7032,14 @@ export default function ChatPage() {
         setActiveSession(chosen);
       })
       .catch((err) => {
+        if (!isCurrent()) return;
         console.error("세션 목록 로드 실패:", err);
         const detail = err?.status ? `(${err.status})` : "(네트워크 오류)";
         setYellowWarning(`세션 목록 로드 실패 ${detail}`);
         if (yellowWarningTimerRef.current) clearTimeout(yellowWarningTimerRef.current);
         yellowWarningTimerRef.current = setTimeout(() => setYellowWarning(null), 5000);
       });
+    return () => { cancelled = true; };
   }, [activeWs, cacheWorkspaceSessions, setMessages]);
 
   // ── Load messages & artifacts on session change ──
@@ -8478,6 +8501,14 @@ export default function ChatPage() {
   // ── Send message (SSE streaming) ──
   const sendMessage = useCallback(async function sendMessage(queuedContent?: string, _unused?: undefined, retryCount?: number, _existingMsgId?: string, _existingIdempotencyKey?: string) {
     const savingSessionId = activeSessionObjRef.current?.id;
+    if (!isChatSendTargetAligned(
+      savingSessionId,
+      chatHashSessionId(window.location.hash),
+      renderedMessageSessionIdsRef.current,
+    )) {
+      setYellowWarning("보던 세션과 전송 대상이 달라 보내지 않았습니다");
+      return;
+    }
     const selection = savingSessionId ? modelSaveQueue.current.get(savingSessionId) : undefined;
     if (selection && selection.status !== "saved") {
       setYellowWarning("모델 저장을 완료한 뒤 다시 전송해 주세요.");
@@ -8584,7 +8615,7 @@ export default function ChatPage() {
       scrollToMessagesBottom(true);
       // 백엔드 인터럽트 큐에 push (첨부파일 포함)
       if (activeSessionObjRef.current?.id) {
-        const interruptSessionId = activeSessionObjRef.current.id;
+        const interruptSessionId = savingSessionId!;
         const interruptPayload = { content: interruptContent, attachments: interruptAttachments, ...(_clientEnv ? { client_env: _clientEnv } : {}) };
         runChatCommand<{ queued: boolean; message?: string; message_id?: string | null }>({
           sessionId: interruptSessionId,
@@ -8620,12 +8651,13 @@ export default function ChatPage() {
               prev, interruptLocalId, interruptSessionId, res.message_id!,
             ));
           }
-          void recordPendingDirectiveSent(interruptContent, activeSessionObjRef.current?.id || "");
+          void recordPendingDirectiveSent(interruptContent, interruptSessionId);
           refreshInterruptLifecycle();
           void chatApi<{ messages: ChatMessage[]; has_more: boolean; next_cursor: string | null }>(
-            `/chat/messages?session_id=${activeSessionObjRef.current?.id}&limit=10&include_streaming=true`
+            `/chat/messages?session_id=${interruptSessionId}&limit=10&include_streaming=true`
           )
             .then((result) => {
+              if (activeSessionRef.current !== interruptSessionId) return;
               const fresh = surfaceDbSavedStreamingPlaceholders(result.messages || [], { keepEmpty: true });
               setMessagesPreservingViewport((prev) => mergeServerMessagesPreservingLocal(prev, fresh));
             })
