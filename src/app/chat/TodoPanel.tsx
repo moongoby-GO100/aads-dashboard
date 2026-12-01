@@ -1,7 +1,24 @@
-import React, { memo, useLayoutEffect, useMemo, useRef, useState } from "react";
+import React, { memo, useLayoutEffect, useMemo, useReducer, useRef, useState } from "react";
 import type { ChatTodoItem, ScreenSize } from "./types";
 import type { SessionTodos } from "./useSessionTodos";
-import { TODO_PAGE_SIZE, countTodos, formatTodoCreatedAt, selectVisibleTodos, todoStatusLabel } from "./todoView";
+import {
+  TODO_PAGE_SIZE, applyTodoCountClick, applyTodoShowAllToggle, countTodos, formatTodoCreatedAt,
+  selectTodosByStatus, selectVisibleTodos, todoStatusFilterLabel, todoStatusLabel,
+} from "./todoView";
+import type { TodoPanelViewState } from "./todoView";
+
+type PanelAction =
+  | { type: "count"; clicked: "active" | "completed" | "failed" }
+  | { type: "showAllToggle" }
+  | { type: "collapseToggle" }
+  | { type: "loadMore" };
+
+function panelReducer(state: TodoPanelViewState, action: PanelAction): TodoPanelViewState {
+  if (action.type === "count") return applyTodoCountClick(state, action.clicked);
+  if (action.type === "showAllToggle") return applyTodoShowAllToggle(state);
+  if (action.type === "collapseToggle") return { ...state, collapsed: !state.collapsed };
+  return state.statusFilter === "default" ? { ...state, showAll: true } : state;
+}
 
 const LONG_TITLE_CHARS = { mobile: 38, wide: 90 };
 
@@ -154,8 +171,8 @@ const TodoRow = memo(function TodoRow({ item, todos, isMobile, expanded, onToggl
 
 function TodoPanel({ todos, sessionId, screenSize }: { todos: SessionTodos; sessionId: string; screenSize: ScreenSize }) {
   const isMobile = screenSize === "mobile";
-  const [collapsed, setCollapsed] = useState(true);
-  const [showAll, setShowAll] = useState(false);
+  const [view, dispatch] = useReducer(panelReducer, { statusFilter: "default", collapsed: true, showAll: false } as TodoPanelViewState);
+  const { statusFilter, collapsed, showAll } = view;
   const [adding, setAdding] = useState(false);
   const [addTitle, setAddTitle] = useState("");
   const [expandedIds, setExpandedIds] = useState<Set<string>>(() => new Set());
@@ -164,7 +181,10 @@ function TodoPanel({ todos, sessionId, screenSize }: { todos: SessionTodos; sess
 
   const counts = useMemo(() => countTodos(todos.items), [todos.items]);
   const hiddenDone = counts.completed + counts.failed + counts.skipped;
-  const visible = useMemo(() => selectVisibleTodos(todos.items, showAll), [todos.items, showAll]);
+  const visible = useMemo(
+    () => (statusFilter === "default" ? selectVisibleTodos(todos.items, showAll) : selectTodosByStatus(todos.items, statusFilter)),
+    [todos.items, showAll, statusFilter],
+  );
   const busy = !!todos.actionLoading;
 
   // Pagination includes completed/failed rows too. Reveal them and keep the
@@ -186,7 +206,7 @@ function TodoPanel({ todos, sessionId, screenSize }: { todos: SessionTodos; sess
 
   const loadMore = () => {
     beforeLoadRef.current = new Set(todos.items.map((item) => item.id));
-    setShowAll(true);
+    dispatch({ type: "loadMore" });
     void todos.loadMore();
   };
 
@@ -206,6 +226,22 @@ function TodoPanel({ todos, sessionId, screenSize }: { todos: SessionTodos; sess
   };
   const bulkButton = (label: string, title: string, statuses: ChatTodoItem["status"][], testId: string) => (
     <button key={testId} type="button" data-testid={testId} onClick={() => void todos.clearStatuses(statuses)} disabled={busy} title={title} style={{ ...headerButton, fontWeight: 600, cursor: busy ? "default" : "pointer", opacity: busy ? 0.6 : 1 }}>{label}</button>
+  );
+
+  const countButton = (kind: "active" | "completed" | "failed", label: string, count: number) => (
+    <button
+      type="button"
+      data-testid={`todo-count-${kind}`}
+      aria-pressed={statusFilter === kind}
+      onClick={() => dispatch({ type: "count", clicked: kind })}
+      title={`${label} TODO만 최신순으로 보기`}
+      style={{
+        border: "none", cursor: "pointer", padding: isMobile ? "6px 8px" : "1px 5px", borderRadius: "4px",
+        fontSize: "11px", minHeight: isMobile ? "32px" : undefined,
+        background: statusFilter === kind ? "var(--ct-accent)" : "transparent",
+        color: statusFilter === kind ? "#fff" : "var(--ct-text2)",
+      }}
+    >{label} {count}</button>
   );
 
   return (
@@ -231,8 +267,12 @@ function TodoPanel({ todos, sessionId, screenSize }: { todos: SessionTodos; sess
               style={{ background: "none", border: "none", cursor: busy ? "default" : "pointer", fontSize: isMobile ? "20px" : "14px", lineHeight: 1, minHeight: isMobile ? "34px" : undefined, minWidth: isMobile ? "34px" : undefined, padding: isMobile ? "4px 10px" : "0 2px", color: "var(--ct-accent)", opacity: busy ? 0.6 : 1 }}
             >+</button>
           )}
-          <span data-testid="todo-counts" title="불러온 TODO 기준 집계" style={{ fontSize: "11px", color: "var(--ct-text2)", whiteSpace: "nowrap" }}>
-            진행 {counts.active} · 완료 {counts.completed}{counts.failed ? ` · 실패 ${counts.failed}` : ""}{todos.hasMore ? " +" : ""}
+          <span data-testid="todo-counts" title="불러온 TODO 기준 집계 — 누르면 해당 상태만 최신순" style={{ fontSize: "11px", color: "var(--ct-text2)", whiteSpace: "nowrap", display: "inline-flex", alignItems: "center", gap: "4px" }}>
+            {countButton("active", "진행", counts.active)}
+            <span aria-hidden>·</span>
+            {countButton("completed", "완료", counts.completed)}
+            {counts.failed > 0 && (<><span aria-hidden>·</span>{countButton("failed", "실패", counts.failed)}</>)}
+            {todos.hasMore ? " +" : ""}
           </span>
         </div>
         <div style={{ display: "flex", alignItems: "center", justifyContent: "flex-end", gap: "6px", flexWrap: "wrap" }}>
@@ -241,7 +281,7 @@ function TodoPanel({ todos, sessionId, screenSize }: { todos: SessionTodos; sess
               type="button"
               data-testid="todo-filter-toggle"
               aria-pressed={showAll}
-              onClick={() => setShowAll((prev) => !prev)}
+              onClick={() => dispatch({ type: "showAllToggle" })}
               title={showAll ? "진행/대기 TODO만 표시" : "완료/실패 TODO까지 표시"}
               style={{ ...headerButton, background: showAll ? "var(--ct-accent)" : "var(--ct-hover)", color: showAll ? "#fff" : "var(--ct-text2)" }}
             >
@@ -263,7 +303,7 @@ function TodoPanel({ todos, sessionId, screenSize }: { todos: SessionTodos; sess
           <button
             type="button"
             data-testid="todo-collapse-toggle"
-            onClick={() => setCollapsed((prev) => !prev)}
+            onClick={() => dispatch({ type: "collapseToggle" })}
             aria-expanded={!collapsed}
             title={collapsed ? "TODO 목록 펼치기" : "TODO 목록 접기"}
             style={{ ...headerButton, fontWeight: 600 }}
@@ -286,8 +326,8 @@ function TodoPanel({ todos, sessionId, screenSize }: { todos: SessionTodos; sess
             }}
           >
             <div data-testid="todo-summary" style={{ fontSize: "10px", color: "var(--ct-text2)", marginBottom: "4px", overflowWrap: "anywhere" }}>
-              표시 {visible.length}건 · 불러온 {todos.items.length}건 · 보기 {showAll ? "전체" : "진행/대기만"}
-              {!showAll && hiddenDone > 0 ? ` · 완료 ${counts.completed}·실패 ${counts.failed}·제외 ${counts.skipped}건은 '전체'에서 확인` : ""}
+              표시 {visible.length}건 · 불러온 {todos.items.length}건 · 보기 {statusFilter !== "default" ? todoStatusFilterLabel(statusFilter) : showAll ? "전체" : "진행/대기만"}
+              {statusFilter === "default" && !showAll && hiddenDone > 0 ? ` · 완료 ${counts.completed}·실패 ${counts.failed}·제외 ${counts.skipped}건은 '전체'에서 확인` : ""}
               {todos.hasMore ? ` · 서버가 ${TODO_PAGE_SIZE}건씩 응답 — 더 불러올 항목 있음` : ""}
             </div>
             {todos.error && (
@@ -333,7 +373,7 @@ function TodoPanel({ todos, sessionId, screenSize }: { todos: SessionTodos; sess
             )}
             {visible.length === 0 ? (
               <div style={{ fontSize: "12px", color: "var(--ct-text2)" }}>
-                진행/대기 TODO 없음{hiddenDone > 0 ? " · 전체 보기로 완료 항목 확인 가능" : ""}
+                {statusFilter !== "default" ? `${todoStatusFilterLabel(statusFilter)} 항목 없음` : "진행/대기 TODO 없음"}{statusFilter === "default" && hiddenDone > 0 ? " · 전체 보기로 완료 항목 확인 가능" : ""}
               </div>
             ) : visible.map((item) => (
               <TodoRow

@@ -84,3 +84,60 @@ export function mergeTodoPages(pages: ChatTodoItem[][]): { items: ChatTodoItem[]
 export function todoStatusLabel(status: ChatTodoItem["status"]): string {
   return status === "in_progress" ? "진행" : status === "pending" ? "대기" : status === "completed" ? "완료" : status === "failed" ? "실패" : "제외";
 }
+
+export type TodoStatusFilter = "default" | "active" | "completed" | "failed";
+
+export interface TodoPanelViewState {
+  statusFilter: TodoStatusFilter;
+  collapsed: boolean;
+  showAll: boolean;
+}
+
+function todoRecency(item: ChatTodoItem, useCompleted: boolean): number | null {
+  const candidates = useCompleted
+    ? [item.completed_at, item.updated_at, item.created_at]
+    : [item.updated_at, item.created_at];
+  for (const raw of candidates) {
+    const ms = parseTodoTimestamp(raw);
+    if (ms !== null) return ms;
+  }
+  return null;
+}
+
+/** 상태별 목록: 최신순(내림차순), 시각 미상은 맨 뒤, 동률은 sort_order. */
+export function selectTodosByStatus(items: ChatTodoItem[], filter: TodoStatusFilter): ChatTodoItem[] {
+  if (filter === "default") return selectVisibleTodos(items, false);
+  const useCompleted = filter !== "active";
+  return items
+    .filter((item) => filter === "active"
+      ? item.status === "pending" || item.status === "in_progress"
+      : item.status === filter)
+    .sort((a, b) => {
+      const ta = todoRecency(a, useCompleted);
+      const tb = todoRecency(b, useCompleted);
+      if (ta !== tb) {
+        if (ta === null) return 1;
+        if (tb === null) return -1;
+        return tb - ta;
+      }
+      return (a.sort_order ?? 0) - (b.sort_order ?? 0);
+    });
+}
+
+export function toggleTodoStatusFilter(current: TodoStatusFilter, clicked: Exclude<TodoStatusFilter, "default">): TodoStatusFilter {
+  return current === clicked ? "default" : clicked;
+}
+
+export function todoStatusFilterLabel(filter: TodoStatusFilter): string {
+  return filter === "active" ? "진행 · 최신순" : filter === "completed" ? "완료 · 최신순" : filter === "failed" ? "실패 · 최신순" : "";
+}
+
+/** 건수 버튼 클릭: 필터 토글 + 패널 펼침. */
+export function applyTodoCountClick(state: TodoPanelViewState, clicked: Exclude<TodoStatusFilter, "default">): TodoPanelViewState {
+  return { ...state, statusFilter: toggleTodoStatusFilter(state.statusFilter, clicked), collapsed: false };
+}
+
+/** '전체/진행만' 토글: 상태 필터 해제 + showAll 반전. */
+export function applyTodoShowAllToggle(state: TodoPanelViewState): TodoPanelViewState {
+  return { ...state, statusFilter: "default", showAll: !state.showAll };
+}
