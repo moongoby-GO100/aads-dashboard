@@ -3,6 +3,12 @@ import { useEffect, useState, useCallback, useMemo } from "react";
 import Header from "@/components/Header";
 import DatabaseOverviewPanel from "@/components/settings/DatabaseOverviewPanel";
 import ChatModelOrderPanel from "@/components/settings/ChatModelOrderPanel";
+import RunnerModelRow from "@/components/settings/RunnerModelRow";
+import {
+  availableRunnerRegistryValues, buildRunnerModelGroups, moveRunnerModels,
+  runnerModelGroupsWithFallback, unavailableRunnerModels,
+  type RunnerRegistryModel, type RunnerAvailableModelGroup,
+} from "@/lib/modelAvailability";
 import CompanySlotPanel from "@/components/settings/CompanySlotPanel";
 import LlmAccountCard from "@/components/settings/LlmAccountCard";
 import LlmRegistryWorkspacePanel from "@/components/settings/LlmRegistryWorkspacePanel";
@@ -42,26 +48,6 @@ const LEGACY_AVAILABLE_MODELS = [
   { group: "Kimi", models: ["litellm:kimi-k2", "litellm:kimi-k2.5"] },
   { group: "OpenRouter", models: ["litellm:openrouter-grok-4-fast", "litellm:openrouter-deepseek-v3"] },
 ];
-
-interface RunnerRegistryModel {
-  provider: string;
-  model_id: string;
-  display_name?: string;
-  is_active?: boolean;
-  is_selectable?: boolean;
-  is_executable?: boolean;
-  metadata?: Record<string, unknown>;
-}
-
-interface RunnerAvailableModelOption {
-  value: string;
-  label: string;
-}
-
-interface RunnerAvailableModelGroup {
-  group: string;
-  models: RunnerAvailableModelOption[];
-}
 
 interface ModelConfig {
   size: string;
@@ -124,81 +110,6 @@ const REGISTRY_STATUS_COLORS: Record<string, string> = {
   inactive: "var(--text-secondary)",
   review_required: "var(--danger)",
 };
-
-const RUNNER_PROVIDER_GROUP_LABELS: Record<string, string> = {
-  anthropic: "Claude (월정액)",
-  codex: "Codex/GPT (월정액)",
-  deepseek: "DeepSeek",
-  gemini: "Gemini",
-  groq: "Groq (무료)",
-  kimi: "Kimi",
-  minimax: "MiniMax (월정액)",
-  openai: "OpenAI",
-  openrouter: "OpenRouter",
-  qwen: "Qwen",
-};
-
-const RUNNER_PROVIDER_ORDER = [
-  "anthropic",
-  "codex",
-  "openai",
-  "gemini",
-  "deepseek",
-  "qwen",
-  "groq",
-  "kimi",
-  "minimax",
-  "openrouter",
-];
-
-function buildRunnerModelValue(model: RunnerRegistryModel): string {
-  const aliasOf = String(model.metadata?.["alias_of"] || "").trim();
-  if (aliasOf) return "";
-  const provider = (model.provider || "").trim().toLowerCase();
-  const backend = String(model.metadata?.["execution_backend"] || "").trim().toLowerCase();
-  if (provider === "codex") return `codex:${model.model_id}`;
-  if (
-    backend === "litellm_proxy" ||
-    provider === "gemini" ||
-    provider === "groq" ||
-    provider === "openrouter" ||
-    provider === "litellm"
-  ) {
-    return `litellm:${model.model_id}`;
-  }
-  return model.model_id;
-}
-
-function isRunnerRegistryModelSelectable(model: RunnerRegistryModel): boolean {
-  const metadata = model.metadata || {};
-  if (metadata["alias_of"] || metadata["model_source"] === "accepted_alias") return false;
-  return model.is_selectable === true && model.is_active !== false;
-}
-
-function buildRunnerModelGroups(models: RunnerRegistryModel[]): RunnerAvailableModelGroup[] {
-  const grouped = new Map<string, RunnerAvailableModelOption[]>();
-  const seen = new Set<string>();
-  const sorted = models.filter(isRunnerRegistryModelSelectable).sort((a, b) => {
-    const providerOrder =
-      RUNNER_PROVIDER_ORDER.indexOf((a.provider || "").toLowerCase()) -
-      RUNNER_PROVIDER_ORDER.indexOf((b.provider || "").toLowerCase());
-    if (providerOrder !== 0) return providerOrder;
-    return (a.display_name || a.model_id).localeCompare(b.display_name || b.model_id);
-  });
-
-  for (const model of sorted) {
-    const value = buildRunnerModelValue(model);
-    if (!value || seen.has(value)) continue;
-    seen.add(value);
-    const provider = (model.provider || "").trim().toLowerCase();
-    const group = RUNNER_PROVIDER_GROUP_LABELS[provider] || provider.toUpperCase();
-    const item = { value, label: model.display_name || model.model_id };
-    if (!grouped.has(group)) grouped.set(group, []);
-    grouped.get(group)!.push(item);
-  }
-
-  return Array.from(grouped.entries()).map(([group, items]) => ({ group, models: items }));
-}
 
 function toKst(ts: string | null | undefined): string {
   if (!ts) return "—";
@@ -650,7 +561,7 @@ function RunnerModelConfig() {
     setLoading(true);
     Promise.allSettled([
       api.getRunnerModels(),
-      (api as any).getLlmModels({ active_only: true }),
+      api.getLlmModels({ active_only: true, include_unavailable: true }),
     ])
       .then(([configsRes, registryRes]) => {
         if (configsRes.status === "fulfilled") {
@@ -674,31 +585,18 @@ function RunnerModelConfig() {
 
   useEffect(() => { load(); }, [load]);
 
-  const registryGroups = useMemo<RunnerAvailableModelGroup[]>(() => {
-    const groups = buildRunnerModelGroups(registryModels);
-    if (groups.length > 0) return groups;
-    return LEGACY_AVAILABLE_MODELS.map((group) => ({
-      group: group.group,
-      models: group.models.map((value) => ({ value, label: value })),
-    }));
-  }, [registryModels]);
+  const blockedModels = useMemo(() => unavailableRunnerModels(registryModels), [registryModels]);
+  const registryGroups = useMemo<RunnerAvailableModelGroup[]>(() =>
+    runnerModelGroupsWithFallback(registryModels, LEGACY_AVAILABLE_MODELS.map((group) => ({
+      group: group.group, models: group.models.map((value) => ({ value, label: value })),
+    }))), [registryModels]);
 
-  const availableRegistryValues = useMemo(() => {
-    const values = new Set<string>();
-    for (const group of registryGroups) {
-      for (const model of group.models) {
-        values.add(model.value);
-      }
-    }
-    return values;
-  }, [registryGroups]);
+  const availableRegistryValues = useMemo(() => availableRunnerRegistryValues(registryGroups), [registryGroups]);
 
   const moveModel = (sizeIdx: number, modelIdx: number, dir: -1 | 1) => {
     const next = [...configs];
-    const arr = [...next[sizeIdx].models];
-    const target = modelIdx + dir;
-    if (target < 0 || target >= arr.length) return;
-    [arr[modelIdx], arr[target]] = [arr[target], arr[modelIdx]];
+    const arr = moveRunnerModels(next[sizeIdx].models, modelIdx, dir, blockedModels);
+    if (arr === next[sizeIdx].models) return;
     next[sizeIdx] = { ...next[sizeIdx], models: arr };
     setConfigs(next);
   };
@@ -714,7 +612,7 @@ function RunnerModelConfig() {
   const addModel = (sizeIdx: number) => {
     const size = configs[sizeIdx].size;
     const val = (newModel[size] || "").trim();
-    if (!val) return;
+    if (!val || blockedModels.has(val)) return;
     const next = [...configs];
     next[sizeIdx] = { ...next[sizeIdx], models: [...next[sizeIdx].models, val] };
     setConfigs(next);
@@ -762,19 +660,9 @@ function RunnerModelConfig() {
             )}
           </div>
           <div className="space-y-2">
-            {cfg.models.map((model, mi) => (
-              <div key={mi} className="flex items-center gap-2 rounded px-3 py-2" style={{ background: "var(--bg-primary)" }}>
-                <span className="text-xs font-bold w-5 text-center" style={{ color: mi === 0 ? "var(--success)" : "var(--text-secondary)" }}>
-                  {mi + 1}
-                </span>
-                <span className="flex-1 text-sm font-mono truncate" style={{ color: "var(--text-primary)" }}>{model}</span>
-                <button onClick={() => moveModel(si, mi, -1)} disabled={mi === 0}
-                  className="px-1.5 py-0.5 rounded text-xs disabled:opacity-30" style={{ background: "var(--bg-hover)" }}>▲</button>
-                <button onClick={() => moveModel(si, mi, 1)} disabled={mi === cfg.models.length - 1}
-                  className="px-1.5 py-0.5 rounded text-xs disabled:opacity-30" style={{ background: "var(--bg-hover)" }}>▼</button>
-                <button onClick={() => removeModel(si, mi)} disabled={cfg.models.length <= 1}
-                  className="px-1.5 py-0.5 rounded text-xs disabled:opacity-30" style={{ color: "var(--danger)" }}>✕</button>
-              </div>
+            {cfg.models.map((_, mi) => (
+              <RunnerModelRow key={mi} models={cfg.models} index={mi} blockedModels={blockedModels}
+                onMove={(index, dir) => moveModel(si, index, dir)} onRemove={(index) => removeModel(si, index)} />
             ))}
           </div>
           {Array.isArray(cfg.effective_models) && cfg.effective_models.length > 0 && (

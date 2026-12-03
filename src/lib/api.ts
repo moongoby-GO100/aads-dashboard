@@ -1686,10 +1686,11 @@ export const api = {
     request<any>(`/llm-keys/account-login/${loginId}`, { method: "DELETE" }),
 
   // LLM Models Registry
-  getLlmModels: (params?: { provider?: string; active_only?: boolean }) => {
+  getLlmModels: (params?: { provider?: string; active_only?: boolean; include_unavailable?: boolean }) => {
     const q = new URLSearchParams();
     if (params?.provider) q.set("provider", params.provider);
     if (params?.active_only) q.set("active_only", "true");
+    if (params?.include_unavailable) q.set("include_unavailable", "true");
     const qs = q.toString();
     return request<any>(`/llm-models${qs ? "?" + qs : ""}`);
   },
