@@ -1,3 +1,5 @@
+import { filterLatestModels, type ModelLatestMetadata } from "./modelLatest";
+
 /** Settings availability policy. Missing status keeps the legacy behavior. */
 export interface ModelAvailability {
   status?: string | null;
@@ -22,7 +24,7 @@ export function formatModelRetryKst(value: string | null | undefined): string {
   return `${part("year")}-${part("month")}-${part("day")} ${part("hour")}:${part("minute")}:${part("second")} KST`;
 }
 
-export interface LlmRegistryModel extends ModelAvailability {
+export interface LlmRegistryModel extends ModelAvailability, ModelLatestMetadata {
   display_order?: number;
   is_hidden?: boolean;
   is_favorite?: boolean;
@@ -45,8 +47,9 @@ export interface ChatModelPreference {
   is_pinned: boolean;
 }
 
-export interface ChatModelConfigRow extends ChatModelPreference, ModelAvailability {
+export interface ChatModelConfigRow extends ChatModelPreference, ModelAvailability, ModelLatestMetadata {
   original_preference?: Readonly<ChatModelPreference>;
+  loaded_preference?: Readonly<ChatModelPreference>;
   preference_key: string;
   display_name: string;
   provider: string;
@@ -90,9 +93,9 @@ function buildChatPreferenceMap(preferences: ChatModelPreference[]): Map<string,
   return preferenceMap;
 }
 
-export function normalizeChatModelRows(rows: ChatModelConfigRow[]): ChatModelConfigRow[] {
+export function normalizeChatModelRows(rows: ChatModelConfigRow[], preservedKeys: ReadonlySet<string> = new Set()): ChatModelConfigRow[] {
   const sorted = [...rows].sort(compareChatModelRows);
-  return reindexChatModelRows(sorted);
+  return reindexChatModelRows(sorted, preservedKeys);
 }
 
 export function buildChatModelConfigs(
@@ -127,19 +130,31 @@ export function buildChatModelConfigs(
         display_name: model.display_name || model.model_id,
         provider: model.provider,
         cost_label: formatCostLabel(model),
+        family: model.family,
+        is_latest: model.is_latest,
+        listing_class: model.listing_class,
         status: model.status,
         unavailable_reason: model.unavailable_reason,
         next_retry_at: model.next_retry_at,
-        display_order: pref?.display_order ?? (isModelBlocked(model) ? model.display_order : undefined) ?? (index + 2) * 10,
-        is_hidden: pref?.is_hidden ?? (isModelBlocked(model) ? model.is_hidden : undefined) ?? false,
-        is_favorite: pref?.is_favorite ?? (isModelBlocked(model) ? model.is_favorite : undefined) ?? false,
-        is_pinned: pref?.is_pinned ?? (isModelBlocked(model) ? model.is_pinned : undefined) ?? false,
+        display_order: pref?.display_order ?? (isModelBlocked(model) || typeof model.is_latest === "boolean" ? model.display_order : undefined) ?? (index + 2) * 10,
+        is_hidden: pref?.is_hidden ?? (isModelBlocked(model) || typeof model.is_latest === "boolean" ? model.is_hidden : undefined) ?? false,
+        is_favorite: pref?.is_favorite ?? (isModelBlocked(model) || typeof model.is_latest === "boolean" ? model.is_favorite : undefined) ?? false,
+        is_pinned: pref?.is_pinned ?? (isModelBlocked(model) || typeof model.is_latest === "boolean" ? model.is_pinned : undefined) ?? false,
       };
     }),
   ];
-  return normalizeChatModelRows(baseRows.map((row) => isModelBlocked(row)
-    ? { ...row, original_preference: chatPreferencePayload(row) }
-    : row));
+  return normalizeChatModelRows(baseRows.map((row) => ({
+    ...row, original_preference: chatPreferencePayload(row),
+  }))).map((row) => ({ ...row, loaded_preference: chatPreferencePayload(row) }));
+}
+
+/** Capture visibility from server preferences once per load/save response. */
+export function buildChatModelEditSession(
+  models: LlmRegistryModel[], preferences: ChatModelPreference[], currentModels: readonly string[] = [],
+) {
+  const rows = buildChatModelConfigs(models, preferences);
+  const { hiddenKeys } = filterLatestModels(rows, { currentModels });
+  return { rows, hiddenKeys };
 }
 
 export interface RunnerRegistryModel extends ModelAvailability {
@@ -237,7 +252,7 @@ export function buildRunnerModelGroups(models: RunnerRegistryModel[]): RunnerAva
   return Array.from(grouped.entries()).map(([group, items]) => ({ group, models: items }));
 }
 
-// Blocked rows retain the exact server preference, including sparse order values.
+// Fixed rows retain the exact server preference, including sparse order values.
 function chatPreferencePayload(row: ChatModelConfigRow): ChatModelPreference {
   return {
     preference_key: row.preference_key, provider: row.provider, model_id: row.model_id,
@@ -246,16 +261,30 @@ function chatPreferencePayload(row: ChatModelConfigRow): ChatModelPreference {
   };
 }
 
-function reindexChatModelRows(rows: ChatModelConfigRow[]): ChatModelConfigRow[] {
-  return rows.map((row, index) => isModelBlocked(row) ? row : {
+function isChatModelRowDirty(row: ChatModelConfigRow): boolean {
+  // Loading normalizes sparse server orders. Compare against that initial draft,
+  // while retaining original_preference for exact preservation on save.
+  const baseline = row.loaded_preference || row.original_preference;
+  return !baseline || row.display_order !== baseline.display_order
+    || row.is_hidden !== baseline.is_hidden || row.is_pinned !== baseline.is_pinned
+    || row.is_favorite !== baseline.is_favorite;
+}
+
+function preserveChatModelRow(row: ChatModelConfigRow, hiddenKeys: ReadonlySet<string>): boolean {
+  return isModelBlocked(row) || (hiddenKeys.has(row.preference_key) && !isChatModelRowDirty(row));
+}
+
+function reindexChatModelRows(rows: ChatModelConfigRow[], preservedKeys: ReadonlySet<string> = new Set()): ChatModelConfigRow[] {
+  return rows.map((row, index) => preserveChatModelRow(row, preservedKeys) ? row : {
     ...row, display_order: row.preference_key === "mixture" ? 0 : (index + 1) * 10,
   });
 }
 
-export function buildChatModelPreferencePayload(rows: ChatModelConfigRow[]): ChatModelPreference[] {
-  return reindexChatModelRows(rows).map((row) =>
-    isModelBlocked(row) && row.original_preference
-      ? { ...row.original_preference } : chatPreferencePayload(row));
+export function buildChatModelPreferencePayload(rows: ChatModelConfigRow[], preservedKeys: ReadonlySet<string> = new Set()): ChatModelPreference[] {
+  return rows.map((row, index) => preserveChatModelRow(row, preservedKeys) && row.original_preference
+    ? { ...row.original_preference }
+    : chatPreferencePayload({ ...row, display_order: isModelBlocked(row) ? row.display_order
+      : row.preference_key === "mixture" ? 0 : (index + 1) * 10 }));
 }
 
 // Indices always refer to the full source list; fixed rows stay in their slots.
@@ -267,27 +296,27 @@ function movableTarget<T>(rows: T[], index: number, dir: -1 | 1, fixed: (row: T)
   return null;
 }
 
-export function chatModelMoveTarget(rows: ChatModelConfigRow[], index: number, dir: -1 | 1): number | null {
-  return movableTarget(rows, index, dir, (row) => row.preference_key === "mixture" || isModelBlocked(row));
+export function chatModelMoveTarget(rows: ChatModelConfigRow[], index: number, dir: -1 | 1, preservedKeys: ReadonlySet<string> = new Set()): number | null {
+  return movableTarget(rows, index, dir, (row) => row.preference_key === "mixture" || isModelBlocked(row) || preservedKeys.has(row.preference_key));
 }
 
-export function moveChatModelRows(rows: ChatModelConfigRow[], index: number, dir: -1 | 1): ChatModelConfigRow[] {
-  const target = chatModelMoveTarget(rows, index, dir);
+export function moveChatModelRows(rows: ChatModelConfigRow[], index: number, dir: -1 | 1, preservedKeys: ReadonlySet<string> = new Set()): ChatModelConfigRow[] {
+  const target = chatModelMoveTarget(rows, index, dir, preservedKeys);
   if (target === null) return rows;
   const next = [...rows];
   [next[index], next[target]] = [next[target], next[index]];
-  return reindexChatModelRows(next);
+  return reindexChatModelRows(next, preservedKeys);
 }
 
-export function toggleChatModelFlag(rows: ChatModelConfigRow[], key: string, field: "is_hidden" | "is_favorite" | "is_pinned"): ChatModelConfigRow[] {
+export function toggleChatModelFlag(rows: ChatModelConfigRow[], key: string, field: "is_hidden" | "is_favorite" | "is_pinned", preservedKeys: ReadonlySet<string> = new Set()): ChatModelConfigRow[] {
   const row = rows.find((item) => item.preference_key === key);
-  if (!row || isModelBlocked(row)) return rows;
-  return normalizeChatModelRows(rows.map((item) => item.preference_key === key ? { ...item, [field]: !item[field] } : item));
+  if (!row || isModelBlocked(row) || preservedKeys.has(key)) return rows;
+  return normalizeChatModelRows(rows.map((item) => item.preference_key === key ? { ...item, [field]: !item[field] } : item), preservedKeys);
 }
 
-export function visibleChatModelRows(rows: ChatModelConfigRow[], query: string, limit: number) {
+export function visibleChatModelRows(rows: ChatModelConfigRow[], query: string, limit: number, excludedKeys: ReadonlySet<string> = new Set()) {
   const q = query.trim().toLowerCase();
-  const withIndex = rows.map((item, index) => ({ item, index }));
+  const withIndex = rows.map((item, index) => ({ item, index })).filter(({ item }) => !excludedKeys.has(item.preference_key));
   const matched = q ? withIndex.filter(({ item }) =>
     `${item.display_name} ${item.provider} ${item.preference_key}`.toLowerCase().includes(q)) : withIndex;
   return { matched, shown: matched.slice(0, limit) };

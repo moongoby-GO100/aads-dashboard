@@ -3,8 +3,9 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 
 import { api } from "@/lib/api";
+import ModelLatestToggle, { useModelLatestPreference } from "@/components/ModelLatestToggle";
 import {
-  buildChatModelConfigs, buildChatModelPreferencePayload, chatModelMoveTarget,
+  buildChatModelEditSession, buildChatModelPreferencePayload, chatModelMoveTarget,
   isModelBlocked, moveChatModelRows, toggleChatModelFlag as toggleModelFlag,
   visibleChatModelRows, type ChatModelConfigRow, type LlmRegistryModel,
 } from "@/lib/modelAvailability";
@@ -28,11 +29,12 @@ interface ChatModelOrderRowProps {
   item: ChatModelConfigRow;
   index: number;
   rows: ChatModelConfigRow[];
+  preservedKeys?: ReadonlySet<string>;
   onMove: (index: number, dir: -1 | 1) => void;
   onToggle: (key: string, field: "is_hidden" | "is_favorite" | "is_pinned") => void;
 }
 
-export function ChatModelOrderRow({ item, index, rows, onMove, onToggle }: ChatModelOrderRowProps) {
+export function ChatModelOrderRow({ item, index, rows, preservedKeys, onMove, onToggle }: ChatModelOrderRowProps) {
   return (
     <div className="rounded-lg px-3 py-3 flex items-center gap-3 flex-wrap" style={{ background: "var(--bg-hover)", border: "1px solid var(--border)", opacity: isModelBlocked(item) ? 0.6 : 1 }}>
       <span className="text-xs font-bold w-6 text-center" style={{ color: item.preference_key === "mixture" ? "var(--accent)" : "var(--text-secondary)" }}>
@@ -60,7 +62,7 @@ export function ChatModelOrderRow({ item, index, rows, onMove, onToggle }: ChatM
         <button
           onClick={() => onMove(index, -1)}
           aria-label={`${item.display_name} 위로 이동`}
-          disabled={chatModelMoveTarget(rows, index, -1) === null}
+          disabled={chatModelMoveTarget(rows, index, -1, preservedKeys) === null}
           className="px-2 py-1 rounded text-xs disabled:opacity-30"
           style={{ background: "var(--bg-primary)", color: "var(--text-primary)" }}
         >
@@ -69,7 +71,7 @@ export function ChatModelOrderRow({ item, index, rows, onMove, onToggle }: ChatM
         <button
           onClick={() => onMove(index, 1)}
           aria-label={`${item.display_name} 아래로 이동`}
-          disabled={chatModelMoveTarget(rows, index, 1) === null}
+          disabled={chatModelMoveTarget(rows, index, 1, preservedKeys) === null}
           className="px-2 py-1 rounded text-xs disabled:opacity-30"
           style={{ background: "var(--bg-primary)", color: "var(--text-primary)" }}
         >
@@ -105,6 +107,9 @@ export function ChatModelOrderRow({ item, index, rows, onMove, onToggle }: ChatM
 }
 
 export default function ChatModelOrderPanel() {
+  const [showPrevious, setShowPrevious] = useModelLatestPreference();
+  const [currentModels, setCurrentModels] = useState<string[]>([]);
+  const [latestHiddenKeys, setLatestHiddenKeys] = useState<ReadonlySet<string>>(new Set());
   const [chatRegistryModels, setChatRegistryModels] = useState<LlmRegistryModel[]>([]);
   const [chatModelConfigs, setChatModelConfigs] = useState<ChatModelConfigRow[]>([]);
   const [modelQuery, setModelQuery] = useState("");
@@ -121,9 +126,10 @@ export default function ChatModelOrderPanel() {
   const load = useCallback(async () => {
     setLoading(true);
     try {
-      const [preferencesRes, modelsRes] = await Promise.allSettled([
+      const [preferencesRes, modelsRes, routingRes] = await Promise.allSettled([
         api.getChatModelPreferences(),
         api.getLlmModels({ active_only: true, include_unavailable: true }),
+        api.getModelRoutingPreferences(),
       ]);
       const activeModels =
         modelsRes.status === "fulfilled" && Array.isArray(modelsRes.value.models) ? modelsRes.value.models : [];
@@ -132,7 +138,16 @@ export default function ChatModelOrderPanel() {
           ? preferencesRes.value.preferences
           : [];
       setChatRegistryModels(activeModels);
-      setChatModelConfigs(buildChatModelConfigs(activeModels, preferences));
+      const routing = routingRes.status === "fulfilled" ? routingRes.value : undefined;
+      const defaults = (routing?.preferences || []).filter((row: { is_default?: boolean }) => row.is_default);
+      const autoDefault = routing?.auto_routing?.default_model;
+      const selectedModels = [...defaults, ...(autoDefault ? [autoDefault] : [])].map(
+        (row: { provider?: string; model_id: string }) => row.provider ? `${row.provider}:${row.model_id}` : row.model_id,
+      );
+      setCurrentModels(selectedModels);
+      const session = buildChatModelEditSession(activeModels, preferences, selectedModels);
+      setChatModelConfigs(session.rows);
+      setLatestHiddenKeys(session.hiddenKeys);
       setMsg(
         [preferencesRes, modelsRes].some((r) => r.status === "rejected") ? "일부 데이터 로드 실패" : "",
       );
@@ -145,33 +160,40 @@ export default function ChatModelOrderPanel() {
 
   useEffect(() => { void load(); }, [load]);
 
+  const latest = useMemo(() => ({
+    hiddenKeys: showPrevious ? new Set<string>() : latestHiddenKeys,
+    hiddenCount: showPrevious ? 0 : latestHiddenKeys.size,
+  }), [showPrevious, latestHiddenKeys]);
+
   const moveChatModel = useCallback((index: number, dir: -1 | 1) => {
-    setChatModelConfigs((prev) => moveChatModelRows(prev, index, dir));
-  }, []);
+    setChatModelConfigs((prev) => moveChatModelRows(prev, index, dir, latest.hiddenKeys));
+  }, [latest.hiddenKeys]);
 
   const toggleChatModelFlag = useCallback((preferenceKey: string, field: "is_hidden" | "is_favorite" | "is_pinned") => {
-    setChatModelConfigs((prev) => toggleModelFlag(prev, preferenceKey, field));
-  }, []);
+    setChatModelConfigs((prev) => toggleModelFlag(prev, preferenceKey, field, latest.hiddenKeys));
+  }, [latest.hiddenKeys]);
 
   const visibleChatModels = useMemo(
-    () => visibleChatModelRows(chatModelConfigs, modelQuery, modelLimit),
-    [chatModelConfigs, modelQuery, modelLimit],
+    () => visibleChatModelRows(chatModelConfigs, modelQuery, modelLimit, latest.hiddenKeys),
+    [chatModelConfigs, modelQuery, modelLimit, latest.hiddenKeys],
   );
 
   const saveChatModelPreferences = useCallback(async () => {
     setSavingPrefs(true);
     try {
-      const payload = buildChatModelPreferencePayload(chatModelConfigs);
+      const payload = buildChatModelPreferencePayload(chatModelConfigs, latest.hiddenKeys);
       const res = await api.updateChatModelPreferences(payload);
       const preferences = Array.isArray(res.preferences) ? res.preferences : [];
-      setChatModelConfigs(buildChatModelConfigs(chatRegistryModels, preferences));
+      const session = buildChatModelEditSession(chatRegistryModels, preferences, currentModels);
+      setChatModelConfigs(session.rows);
+      setLatestHiddenKeys(session.hiddenKeys);
       flash("채팅 모델 노출 설정 저장 완료");
     } catch {
       flash("채팅 모델 노출 설정 저장 실패");
     } finally {
       setSavingPrefs(false);
     }
-  }, [chatModelConfigs, chatRegistryModels, flash]);
+  }, [chatModelConfigs, chatRegistryModels, currentModels, flash, latest.hiddenKeys]);
 
   if (loading) {
     return <p className="text-xs" style={{ color: "var(--text-secondary)" }}>불러오는 중...</p>;
@@ -180,6 +202,8 @@ export default function ChatModelOrderPanel() {
   return (
     <div className="space-y-2">
       {msg && <p className="text-xs" style={{ color: "var(--text-secondary)" }}>{msg}</p>}
+      <ModelLatestToggle showPrevious={showPrevious} hiddenCount={latest.hiddenCount}
+        onChange={(value) => { setShowPrevious(value); setModelLimit(20); }} />
     {/* 검색 + 저장을 한 줄에. 카드 제목은 바깥 섹션이 갖는다. */}
     <div className="flex flex-wrap items-center gap-2 mb-3">
       <input
@@ -206,6 +230,7 @@ export default function ChatModelOrderPanel() {
     <div className="space-y-2">
       {visibleChatModels.shown.map(({ item, index }) => (
         <ChatModelOrderRow key={item.preference_key} item={item} index={index} rows={chatModelConfigs}
+          preservedKeys={latest.hiddenKeys}
           onMove={moveChatModel} onToggle={toggleChatModelFlag} />
       ))}
     </div>

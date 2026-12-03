@@ -2,8 +2,9 @@
 
 import { Fragment, useEffect, useRef, useState } from "react";
 import { api, type AutoRouting } from "@/lib/api";
+import ModelLatestToggle, { useModelLatestPreference } from "@/components/ModelLatestToggle";
 import {
-  buildRegistryOptions,
+  buildLatestRegistryOptions,
   groupByProvider,
   useModelRegistry,
   type RegistryStatus,
@@ -176,10 +177,13 @@ function RegistryRecovery({ onRetry }: { onRetry: () => void }) {
   );
 }
 
-function useRegistryGroups(autoRefresh: boolean) {
+function useRegistryGroups(autoRefresh: boolean, currentModels: string[], preferences: ChatModelPreference[]) {
   const { rows, status, retry } = useModelRegistry({ autoRefresh });
-  const options = buildRegistryOptions(rows);
-  return { options, groups: groupByProvider(options), status: status as RegistryStatus, retry };
+  const [showPrevious, setShowPrevious] = useModelLatestPreference();
+  const latest = buildLatestRegistryOptions(rows, { showPrevious, currentModels, preferences });
+  const options = latest.visible;
+  return { options, groups: groupByProvider(options), status: status as RegistryStatus, retry,
+    showPrevious, setShowPrevious, hiddenCount: latest.hiddenCount };
 }
 
 // ─── ChatModelSelector ───────────────────────────────────────────────────────
@@ -192,8 +196,10 @@ interface ChatModelSelectorProps {
 
 export function ChatModelSelector({ value, onChange, compact }: ChatModelSelectorProps) {
   const routing = useAutoRouting();
-  const { options, groups, status, retry } = useRegistryGroups(true);
   const [prefs, setPrefs] = useState<ChatModelPreference[]>([]);
+  const defaultModel = routing?.default_model;
+  const { options, groups, status, retry, showPrevious, setShowPrevious, hiddenCount } = useRegistryGroups(true,
+    [value, ...(defaultModel ? [`${defaultModel.provider}:${defaultModel.model_id}`] : [])], prefs);
   const valueRef = useRef(value);
 
   useEffect(() => {
@@ -239,6 +245,7 @@ export function ChatModelSelector({ value, onChange, compact }: ChatModelSelecto
 
   return (
     <div className={`relative flex flex-wrap min-w-0 items-center ${compact ? "gap-1" : "gap-2"}`}>
+      <ModelLatestToggle showPrevious={showPrevious} hiddenCount={hiddenCount} onChange={setShowPrevious} />
       <select
         value={value}
         onChange={(e) => onChange(e.target.value)}
@@ -306,12 +313,21 @@ interface Props {
 
 export default function ModelSelector({ value, onChange }: Props) {
   const routing = useAutoRouting();
-  const { options, groups, status, retry } = useRegistryGroups(false);
+  const [prefs, setPrefs] = useState<ChatModelPreference[]>([]);
+  useEffect(() => {
+    let live = true;
+    void fetchChatPreferences().then((next) => { if (live) setPrefs(next); });
+    return () => { live = false; };
+  }, []);
+  const defaultModel = routing?.default_model;
+  const { options, groups, status, retry, showPrevious, setShowPrevious, hiddenCount } = useRegistryGroups(false,
+    [value, ...(defaultModel ? [`${defaultModel.provider}:${defaultModel.model_id}`] : [])], prefs);
   if (status === "error" && options.length === 0) return <RegistryRecovery onRetry={() => void retry()} />;
   const selected = options.find((m) => m.value === value);
 
   return (
     <div className="flex flex-wrap items-center gap-2 mb-2 min-w-0">
+      <ModelLatestToggle showPrevious={showPrevious} hiddenCount={hiddenCount} onChange={setShowPrevious} />
       <span className="text-xs whitespace-nowrap" style={{ color: "var(--text-secondary)" }}>
         모델:
       </span>

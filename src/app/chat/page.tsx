@@ -16,6 +16,8 @@ import type { InterruptLifecycleItem } from "@/lib/chat/interruptLifecycle";
 import ChatArtifactPanel from "./ChatArtifactPanel";
 import { ChatModelSaveQueue, saveChatModelFenced } from "@/lib/chatModelSave";
 import { readCache as readModelRegistryCache, writeCache as writeModelRegistryCache } from "@/lib/modelRegistry";
+import { filterLatestModels, type ModelLatestMetadata } from "@/lib/modelLatest";
+import ModelLatestToggle, { useModelLatestPreference } from "@/components/ModelLatestToggle";
 import { CodePanel } from "@/components/CodePanel";
 import { GoalPanel } from "@/components/GoalPanel";
 import { MockupReviewPanel } from "@/components/MockupReviewPanel";
@@ -591,7 +593,7 @@ type ApiKeyInfoState = {
   keys?: AuthKeyStatus[];
 };
 
-type LlmRegistryModel = {
+type LlmRegistryModel = ModelLatestMetadata & {
   provider: string;
   model_id: string;
   display_name?: string;
@@ -4513,6 +4515,7 @@ export default function ChatPage() {
   const roleIds = useMemo(() => roleOptions.map((role) => role.id), [roleOptions]);
   const [runtimeModels, setRuntimeModels] = useState<LlmRegistryModel[] | null>(null);
   const [modelPreferences, setModelPreferences] = useState<ChatModelPreference[]>([]);
+  const [showPreviousModels, setShowPreviousModels] = useModelLatestPreference();
   useEffect(() => {
     const savedMode = localStorage.getItem("aads-chat-response-mode");
     if (savedMode === "fast" || savedMode === "quality" || savedMode === "plan") {
@@ -5244,7 +5247,7 @@ export default function ChatPage() {
     [runtimeModels],
   );
 
-  const selectableModels = useMemo<SelectableModelOption[]>(() => {
+  const allSelectableModels = useMemo<SelectableModelOption[]>(() => {
     const preferenceMap = buildNormalizedPreferenceMap(modelPreferences, modelAliasMap);
     const selectableRows = (runtimeModels || []).filter(isSelectableRegistryModel);
     const modelIdCounts = selectableRows.reduce((acc, row) => {
@@ -5335,6 +5338,19 @@ export default function ChatPage() {
     }
     return options;
   }, [model, modelAliasMap, modelPreferences, runtimeModels]);
+
+  const latestModels = useMemo(() => {
+    const preferenceMap = buildNormalizedPreferenceMap(modelPreferences, modelAliasMap);
+    return filterLatestModels((runtimeModels || []).filter(isSelectableRegistryModel), {
+      showPrevious: showPreviousModels,
+      currentModels: [normalizeModelIdForSelector(model, modelAliasMap),
+        ...(showCreateSession ? [normalizeModelIdForSelector(newSessionModel, modelAliasMap)] : [])],
+      preferences: Array.from(preferenceMap.values()),
+    });
+  }, [runtimeModels, modelPreferences, modelAliasMap, model, showPreviousModels, showCreateSession, newSessionModel]);
+  const selectableModels = useMemo(() => allSelectableModels.filter(
+    (option) => !latestModels.hiddenKeys.has(option.preferenceKey),
+  ), [allSelectableModels, latestModels.hiddenKeys]);
 
   const selectedModelValue = useMemo(() => {
     const normalized = normalizeModelIdForSelector(model, modelAliasMap);
@@ -12337,6 +12353,7 @@ export default function ChatPage() {
                 <label style={{ fontSize: "11px", color: "var(--ct-text2)", display: "block", marginBottom: "4px" }}>
                   모델
                 </label>
+                <ModelLatestToggle showPrevious={showPreviousModels} hiddenCount={latestModels.hiddenCount} onChange={setShowPreviousModels} />
                 <select
                   value={newSessionModel}
                   onChange={(e) => setNewSessionModel(e.target.value)}
@@ -12788,6 +12805,7 @@ export default function ChatPage() {
           </select>
 
           {/* Model selector */}
+          <ModelLatestToggle showPrevious={showPreviousModels} hiddenCount={latestModels.hiddenCount} onChange={setShowPreviousModels} />
           <select
             value={selectedModelValue}
             aria-label="채팅 모델"
