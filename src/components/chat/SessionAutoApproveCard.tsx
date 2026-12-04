@@ -56,6 +56,7 @@ type Failure = { method: Method; message: string; retry: boolean };
 const READ_PRESET: Draft = { hours: 8, maxCount: 50, excludeRead: false, allowed: [] };
 const INITIAL_DRAFT: Draft = { hours: 1, maxCount: 20, excludeRead: false, allowed: [] };
 const TEMPLATE_HINT = "서버 지원 예정 — 지금 켜도 해당 카드는 자동승인되지 않습니다";
+const APPROVAL_NOTICE = "허용한 항목은 위험도가 높아도 자동승인됩니다. 분류할 수 없는 작업, 실매매, 승인 게이트 변경, 삭제, 비밀번호·자격증명, 최고위험 작업은 계속 승인카드로 올라옵니다.";
 const kst = new Intl.DateTimeFormat("ko-KR", {
   timeZone: "Asia/Seoul",
   year: "numeric", month: "2-digit", day: "2-digit",
@@ -139,9 +140,9 @@ export default function SessionAutoApproveCard({ sessionId }: { sessionId: strin
     if (request.current || (method !== "GET" && permissionNotice)) return;
     if (method === "DELETE" && !window.confirm("이 세션의 자동승인을 즉시 해제할까요?")) return;
     if (method === "PUT" && supportsSelection && highLabels.length > 0 && !window.confirm(
-      `다음 항목의 자동승인을 허용할까요?\n${highLabels.join(", ")}\n분류 불가 작업과 위험도 high 카드는 계속 수동 승인`,
+      `다음 항목의 자동승인을 허용할까요?\n${highLabels.join(", ")}\n${APPROVAL_NOTICE}`,
     )) return;
-    if (method === "PUT" && draft.hours === null && !window.confirm("직접 끌 때까지 자동승인이 유지됩니다. 실매매·승인 게이트 변경·삭제 같은 항목은 계속 승인카드로 올라옵니다.")) return;
+    if (method === "PUT" && draft.hours === null && !window.confirm("직접 끌 때까지 자동승인이 유지됩니다.")) return;
     if (method === "PUT" && draft.maxCount === null && !window.confirm("만료 시간까지 횟수 제한 없이 자동승인합니다")) return;
 
     const requestEpoch = ++epoch.current;
@@ -228,7 +229,7 @@ export default function SessionAutoApproveCard({ sessionId }: { sessionId: strin
           <span>{failure.message}</span>
           {failure.retry && <button type="button" style={control} onClick={() => void run(failure.method)}>다시 시도</button>}
         </div>}
-        <p>{supportsSelection ? "읽기 도구와 선택한 범주의 승인 카드를 자동 승인합니다. 분류 불가 작업과 위험도 high 카드는 계속 수동 승인됩니다." : "읽기 도구(파일·코드·DB 조회, 웹 검색) 승인 카드만 자동 승인됩니다. 러너 제출·배포·DB 쓰기·주문·외부 발송은 항상 대표님이 직접 누릅니다."}</p>
+        <p>{supportsSelection ? `읽기 도구와 선택한 범주의 승인 카드를 자동 승인합니다. ${APPROVAL_NOTICE}` : "읽기 도구(파일·코드·DB 조회, 웹 검색) 승인 카드만 자동 승인됩니다. 러너 제출·배포·DB 쓰기·주문·외부 발송은 항상 대표님이 직접 누릅니다."}</p>
         <div style={row}>
           <label style={row}>시간
             <select style={control} disabled={!canEdit} value={draft.hours ?? "unlimited"} onChange={event => {

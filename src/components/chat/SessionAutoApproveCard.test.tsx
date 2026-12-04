@@ -130,7 +130,7 @@ describe("세션 자동승인 설정 카드", () => {
     elements(label).find(item => item.type === "select")!.props.onChange?.({ target: { value: "unlimited" } });
     card.click("켜기");
     expect(confirm).toHaveBeenCalledOnce();
-    expect(confirm).toHaveBeenCalledWith("직접 끌 때까지 자동승인이 유지됩니다. 실매매·승인 게이트 변경·삭제 같은 항목은 계속 승인카드로 올라옵니다.");
+    expect(confirm).toHaveBeenCalledWith("직접 끌 때까지 자동승인이 유지됩니다.");
     expect(JSON.parse(request.mock.calls[1][1]!.body as string).hours).toBeNull();
     await flush();
   });
@@ -260,7 +260,8 @@ describe("세션 자동승인 설정 카드", () => {
     elements(label).find(item => item.type === "input")!.props.onChange?.({ target: { checked: true } });
     card.click("켜기");
     expect(confirm).toHaveBeenCalledWith(expect.stringContaining("DB 쓰기·마이그레이션"));
-    expect(confirm).toHaveBeenCalledWith(expect.stringContaining("분류 불가 작업과 위험도 high 카드는 계속 수동 승인"));
+    expect(confirm).toHaveBeenCalledWith(expect.stringContaining("허용한 항목은 위험도가 높아도 자동승인됩니다. 분류할 수 없는 작업, 실매매, 승인 게이트 변경, 삭제, 비밀번호·자격증명, 최고위험 작업은 계속 승인카드로 올라옵니다."));
+    expect(card.text()).toContain("허용한 항목은 위험도가 높아도 자동승인됩니다. 분류할 수 없는 작업, 실매매, 승인 게이트 변경, 삭제, 비밀번호·자격증명, 최고위험 작업은 계속 승인카드로 올라옵니다.");
     expect(request).toHaveBeenCalledTimes(1);
   });
 
