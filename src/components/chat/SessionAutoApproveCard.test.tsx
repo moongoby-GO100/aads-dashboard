@@ -121,6 +121,59 @@ beforeEach(() => {
 afterEach(() => vi.unstubAllGlobals());
 
 describe("세션 자동승인 설정 카드", () => {
+  it("무기한 시간을 확인하면 hours를 null로 저장한다", async () => {
+    confirm.mockReturnValue(true);
+    const card = mount();
+    card.click("자동승인");
+    await flush();
+    const label = card.render().find(item => item.type === "label" && content(item.props.children).startsWith("시간"))!;
+    elements(label).find(item => item.type === "select")!.props.onChange?.({ target: { value: "unlimited" } });
+    card.click("켜기");
+    expect(confirm).toHaveBeenCalledOnce();
+    expect(confirm).toHaveBeenCalledWith("직접 끌 때까지 자동승인이 유지됩니다. 실매매·승인 게이트 변경·삭제 같은 항목은 계속 승인카드로 올라옵니다.");
+    expect(JSON.parse(request.mock.calls[1][1]!.body as string).hours).toBeNull();
+    await flush();
+  });
+
+  it("무기한 시간과 횟수 정책을 복원하고 해제할 수 있다", async () => {
+    request.mockResolvedValueOnce({ ...on, unlimited_time: true, remaining_seconds: null, expires_at: null, unlimited: true, max_count: null, remaining_count: null });
+    const card = mount();
+    card.click("자동승인");
+    await flush();
+    expect(card.text()).toContain("남은 시간 무기한");
+    expect(card.text()).toContain("무기한 · 무제한 — 직접 끌 때까지 유지");
+    expect(card.text()).not.toMatch(/null|NaN/);
+    expect(card.button("즉시 해제").props.disabled).toBe(false);
+    const label = card.render().find(item => item.type === "label" && content(item.props.children).startsWith("시간"))!;
+    expect(elements(label).find(item => item.type === "select")!.props.value).toBe("unlimited");
+    confirm.mockReturnValue(true);
+    card.click("즉시 해제");
+    expect(request).toHaveBeenLastCalledWith(policyPath, expect.objectContaining({ method: "DELETE" }));
+    await flush();
+  });
+
+  it("구 응답의 유한 시간 표시와 선택 상태를 유지한다", async () => {
+    request.mockResolvedValueOnce(on);
+    const card = mount();
+    card.click("자동승인");
+    await flush();
+    expect(card.text()).toContain("남은 시간 07:30");
+    const label = card.render().find(item => item.type === "label" && content(item.props.children).startsWith("시간"))!;
+    expect(elements(label).find(item => item.type === "select")!.props.value).toBe(8);
+  });
+
+  it("무기한 시간 확인을 취소하면 저장하지 않는다", async () => {
+    confirm.mockReturnValue(false);
+    const card = mount();
+    card.click("자동승인");
+    await flush();
+    const label = card.render().find(item => item.type === "label" && content(item.props.children).startsWith("시간"))!;
+    elements(label).find(item => item.type === "select")!.props.onChange?.({ target: { value: "unlimited" } });
+    card.click("켜기");
+    expect(confirm).toHaveBeenCalledOnce();
+    expect(request).toHaveBeenCalledTimes(1);
+  });
+
   it("무제한 선택을 확인하면 max_count를 null로 저장한다", async () => {
     confirm.mockReturnValue(true);
     const card = mount();

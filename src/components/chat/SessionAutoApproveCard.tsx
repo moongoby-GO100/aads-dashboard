@@ -25,7 +25,7 @@ const TOOL_NAMES: Record<string, string> = {
 };
 
 type Draft = {
-  hours: (typeof HOURS)[number];
+  hours: (typeof HOURS)[number] | null;
   maxCount: (typeof COUNTS)[number] | null;
   excludeRead: boolean;
   allowed: string[];
@@ -37,7 +37,8 @@ type Policy = {
   max_count?: number | null;
   remaining_count: number | null;
   unlimited?: boolean;
-  remaining_seconds: number;
+  unlimited_time?: boolean;
+  remaining_seconds: number | null;
   excluded_categories: string[];
   selectable_categories?: { key: string; label: string; risk: string }[];
   allowed_categories?: string[];
@@ -75,7 +76,7 @@ function draftFromPolicy(policy: Policy): Draft {
   // The API returns the policy timestamps and does not store a separate hours field.
   const duration = (Date.parse(policy.expires_at ?? "") - Date.parse(policy.created_at ?? "")) / 3_600_000;
   return {
-    hours: HOURS.find(hours => hours === duration) ?? INITIAL_DRAFT.hours,
+    hours: policy.unlimited_time === true ? null : HOURS.find(hours => hours === duration) ?? INITIAL_DRAFT.hours,
     maxCount: policy.unlimited === true ? null : COUNTS.find(count => count === policy.max_count) ?? INITIAL_DRAFT.maxCount,
     excludeRead: policy.excluded_categories.includes("read_only"),
     allowed: policy.allowed_categories ?? [],
@@ -114,7 +115,7 @@ export default function SessionAutoApproveCard({ sessionId }: { sessionId: strin
   }, []);
 
   const seconds = Math.max(0, Math.ceil((clock.expires - clock.now) / 1000));
-  const enabled = policy?.enabled === true && seconds > 0;
+  const enabled = policy?.enabled === true && (policy.unlimited_time === true || seconds > 0);
   const selectable = policy?.selectable_categories;
   const supportsSelection = Array.isArray(selectable) && Array.isArray(policy?.allowed_categories) && typeof policy?.allow_all === "boolean";
   const categories = supportsSelection ? selectable.map(category => category.key) : [];
@@ -129,10 +130,10 @@ export default function SessionAutoApproveCard({ sessionId }: { sessionId: strin
     return key;
   }
   useEffect(() => {
-    if (!open || !enabled) return;
+    if (!open || !enabled || policy?.unlimited_time === true) return;
     const timer = window.setInterval(() => setClock(prev => ({ ...prev, now: Date.now() })), 1000);
     return () => window.clearInterval(timer);
-  }, [open, enabled]);
+  }, [open, enabled, policy?.unlimited_time]);
 
   async function run(method: Method) {
     if (request.current || (method !== "GET" && permissionNotice)) return;
@@ -140,6 +141,7 @@ export default function SessionAutoApproveCard({ sessionId }: { sessionId: strin
     if (method === "PUT" && supportsSelection && highLabels.length > 0 && !window.confirm(
       `다음 항목의 자동승인을 허용할까요?\n${highLabels.join(", ")}\n분류 불가 작업과 위험도 high 카드는 계속 수동 승인`,
     )) return;
+    if (method === "PUT" && draft.hours === null && !window.confirm("직접 끌 때까지 자동승인이 유지됩니다. 실매매·승인 게이트 변경·삭제 같은 항목은 계속 승인카드로 올라옵니다.")) return;
     if (method === "PUT" && draft.maxCount === null && !window.confirm("만료 시간까지 횟수 제한 없이 자동승인합니다")) return;
 
     const requestEpoch = ++epoch.current;
@@ -170,7 +172,7 @@ export default function SessionAutoApproveCard({ sessionId }: { sessionId: strin
       const now = Date.now();
       setPolicy(next);
       setDraft(draftFromPolicy(next));
-      setClock({ now, expires: now + next.remaining_seconds * 1000 });
+      setClock({ now, expires: now + (typeof next.remaining_seconds === "number" && Number.isFinite(next.remaining_seconds) ? next.remaining_seconds : 0) * 1000 });
     } catch (error) {
       if (epoch.current !== requestEpoch) return;
       const status = error instanceof ChatApiError ? error.status : undefined;
@@ -213,9 +215,11 @@ export default function SessionAutoApproveCard({ sessionId }: { sessionId: strin
         {policy && <div role="status">
           <strong>{enabled ? "켜짐" : "꺼짐"}</strong>
           <div style={row}>
-            <span>남은 시간 {formatRemaining(enabled ? seconds : 0)}</span>
+            <span>남은 시간 {policy.unlimited_time === true && enabled ? "무기한" : formatRemaining(enabled ? seconds : 0)}</span>
             <span>남은 횟수 {policy.unlimited === true ? "무제한" : `${policy.remaining_count}/${policy.max_count ?? "—"}`}</span>
-            <span>만료 시각 <time dateTime={policy.expires_at ?? undefined}>{formatKst(policy.expires_at)}</time></span>
+            {enabled && policy.unlimited_time === true && policy.unlimited === true
+              ? <span>무기한 · 무제한 — 직접 끌 때까지 유지</span>
+              : <span>만료 시각 <time dateTime={policy.expires_at ?? undefined}>{formatKst(policy.expires_at)}</time></span>}
           </div>
         </div>}
         {busy && <p role="status">자동승인 상태를 확인 중입니다.</p>}
@@ -227,11 +231,16 @@ export default function SessionAutoApproveCard({ sessionId }: { sessionId: strin
         <p>{supportsSelection ? "읽기 도구와 선택한 범주의 승인 카드를 자동 승인합니다. 분류 불가 작업과 위험도 high 카드는 계속 수동 승인됩니다." : "읽기 도구(파일·코드·DB 조회, 웹 검색) 승인 카드만 자동 승인됩니다. 러너 제출·배포·DB 쓰기·주문·외부 발송은 항상 대표님이 직접 누릅니다."}</p>
         <div style={row}>
           <label style={row}>시간
-            <select style={control} disabled={!canEdit} value={draft.hours} onChange={event => {
+            <select style={control} disabled={!canEdit} value={draft.hours ?? "unlimited"} onChange={event => {
+              if (event.target.value === "unlimited") {
+                setDraft(prev => ({ ...prev, hours: null }));
+                return;
+              }
               const hours = HOURS.find(value => value === Number(event.target.value));
               if (hours) setDraft(prev => ({ ...prev, hours }));
             }}>
               {HOURS.map(hours => <option key={hours} value={hours}>{hours}시간</option>)}
+              <option value="unlimited">무기한</option>
             </select>
           </label>
           <label style={row}>건수
