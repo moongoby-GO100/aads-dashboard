@@ -1,4 +1,3 @@
-export const MAX_MY_CHAT_MODELS = 10;
 const NEW_MODEL_AGE_MS = 7 * 24 * 60 * 60 * 1000;
 
 export interface ChatModelDates {
@@ -56,7 +55,7 @@ export function orderChatModels<T>(models: readonly T[], describe: (model: T) =>
   const saved = regular.filter(({ row }) => !row.is_hidden && (row.is_pinned || row.is_favorite))
     .sort((a, b) => (a.row.display_order ?? Number.MAX_SAFE_INTEGER) - (b.row.display_order ?? Number.MAX_SAFE_INTEGER)
       || a.row.provider.localeCompare(b.row.provider) || a.row.model_id.localeCompare(b.row.model_id));
-  const mine = saved.slice(0, MAX_MY_CHAT_MODELS);
+  const mine = saved;
   const mineEntries = new Set(mine);
   const others = regular.filter((entry) => !mineEntries.has(entry)).map((entry) => ({
     ...entry,
@@ -68,7 +67,6 @@ export function orderChatModels<T>(models: readonly T[], describe: (model: T) =>
     automatic: automatic.map(({ model }) => model),
     mine: mine.map(({ model }) => model),
     others: others.map(({ model }) => model),
-    overflowCount: saved.length - mine.length,
   };
 }
 

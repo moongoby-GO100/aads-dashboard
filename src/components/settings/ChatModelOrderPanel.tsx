@@ -4,7 +4,7 @@ import { useCallback, useEffect, useRef, useState, type HTMLAttributes, type Rea
 
 import { api } from "@/lib/api";
 import {
-  chatModelProviderLabel, groupChatModelsByProvider, isNewChatModel, MAX_MY_CHAT_MODELS, orderChatModels,
+  chatModelProviderLabel, groupChatModelsByProvider, isNewChatModel, orderChatModels,
 } from "@/lib/chatModelOrder";
 import ModelLatestToggle, { useModelLatestPreference } from "@/components/ModelLatestToggle";
 import {
@@ -73,7 +73,6 @@ export default function ChatModelOrderPanel() {
   const [latestHiddenKeys, setLatestHiddenKeys] = useState<ReadonlySet<string>>(new Set());
   const [chatRegistryModels, setChatRegistryModels] = useState<LlmRegistryModel[]>([]);
   const [chatModelConfigs, setChatModelConfigs] = useState<ChatModelConfigRow[]>([]);
-  const [overflowCount, setOverflowCount] = useState(0);
   const [modelQuery, setModelQuery] = useState("");
   const [draggedKey, setDraggedKey] = useState<string | null>(null);
   const [dropKey, setDropKey] = useState<string | null>(null);
@@ -117,7 +116,6 @@ export default function ChatModelOrderPanel() {
       currentModels.current = selectedModels;
       setChatModelConfigs(session.rows);
       setLatestHiddenKeys(session.hiddenKeys);
-      setOverflowCount(session.overflowCount);
       setMsg(routingRes.status === "rejected" ? "기본 모델 설정을 불러오지 못했습니다." : "");
     } catch {
       setMsg("채팅 모델 설정을 불러오지 못했습니다.");
@@ -154,7 +152,6 @@ export default function ChatModelOrderPanel() {
       const session = buildChatModelEditSession(chatRegistryModels, preferences, currentModels.current ?? []);
       setChatModelConfigs(session.rows);
       setLatestHiddenKeys(session.hiddenKeys);
-      setOverflowCount(session.overflowCount);
       setMsg("채팅 모델 노출 설정을 저장했습니다.");
     } catch {
       setMsg("채팅 모델 노출 설정을 저장하지 못했습니다.");
@@ -185,7 +182,6 @@ export default function ChatModelOrderPanel() {
   const newlyEnabled = visible.filter((item) => !isModelBlocked(item) && isNewChatModel(item, now));
   const newModels = new Set(newlyEnabled);
   const providers = groupChatModelsByProvider(visible.filter((item) => !newModels.has(item)));
-  const atCapacity = mine.length >= MAX_MY_CHAT_MODELS;
   const hiddenMatches = hidden.filter(matches);
   const mineMatches = mine.filter(matches);
 
@@ -196,7 +192,7 @@ export default function ChatModelOrderPanel() {
   const catalogRow = (item: ChatModelConfigRow) => (
     <ChatModelOrderRow key={item.preference_key} item={item} isNew={newModels.has(item)}>
       {!isModelBlocked(item) && <>
-        <button type="button" className={buttonClass} style={buttonStyle} disabled={atCapacity}
+        <button type="button" className={buttonClass} style={buttonStyle}
           aria-label={`${item.display_name} 내 목록에 추가`}
           onClick={() => setMembership(item.preference_key, true)}>내 목록에 추가</button>
         <button type="button" className={buttonClass} style={buttonStyle}
@@ -235,15 +231,11 @@ export default function ChatModelOrderPanel() {
       <section aria-labelledby="chat-model-my-list" className="space-y-2">
         <div className="flex flex-wrap items-baseline gap-x-2 gap-y-1">
           <h3 id="chat-model-my-list" className="text-sm font-bold">내 목록</h3>
-          <span className="text-xs" style={secondaryText}>{mine.length} / {MAX_MY_CHAT_MODELS}개</span>
+          <span className="text-xs" style={secondaryText}>{mine.length}개</span>
         </div>
         <p className="text-xs" style={secondaryText}>
-          {atCapacity ? "최대 10개까지 등록할 수 있습니다. 추가하려면 내 목록에서 모델을 먼저 제거하세요."
-            : "자주 쓰는 모델을 추가하고, 끌거나 ▲▼ 버튼을 눌러 순서를 바꿀 수 있습니다."}
+          자주 쓰는 모델을 추가하고, 끌거나 ▲▼ 버튼을 눌러 순서를 바꿀 수 있습니다.
         </p>
-        {overflowCount > 0 && <p className="text-xs" style={secondaryText}>
-          기존 고정·즐겨찾기 중 처음 10개를 내 목록에 표시합니다. 나머지 {overflowCount}개는 전체 모델에 표시됩니다.
-        </p>}
         {mineMatches.length === 0 && <p className="text-xs" style={secondaryText}>
           {query ? "검색에 맞는 내 목록 모델이 없습니다." : "내 목록에 추가한 모델이 없습니다."}
         </p>}

@@ -1,5 +1,5 @@
 import {
-  isAutomaticChatModel, isChatModelSelectable, MAX_MY_CHAT_MODELS, orderChatModels, type ChatModelDates,
+  isAutomaticChatModel, isChatModelSelectable, orderChatModels, type ChatModelDates,
 } from "./chatModelOrder";
 import { filterLatestModels, type ModelLatestMetadata } from "./modelLatest";
 
@@ -150,12 +150,12 @@ export function buildChatModelEditSession(
   models: LlmRegistryModel[], preferences: ChatModelPreference[], currentModels: readonly string[] = [],
 ) {
   const loaded = buildChatModelConfigs(models, preferences);
-  const { automatic, mine, others, overflowCount } = orderChatModels(loaded, (row) => row);
+  const { automatic, mine, others } = orderChatModels(loaded, (row) => row);
   const rows = [...automatic, ...mine, ...others.map((row) => (
     row.is_pinned || row.is_favorite ? { ...row, is_pinned: false, is_favorite: false } : row
   ))];
   const { hiddenKeys } = filterLatestModels(rows, { currentModels });
-  return { rows, hiddenKeys, overflowCount };
+  return { rows, hiddenKeys };
 }
 
 export interface RunnerRegistryModel extends ModelAvailability {
@@ -303,7 +303,7 @@ export function setChatModelInMyList(
   const row = rows.find((item) => item.preference_key === key);
   if (!row || preservedKeys.has(key) || isAutomaticChatModel(row.model_id) || isModelBlocked(row) || row.is_hidden) return rows;
   const { mine } = orderChatModels(rows.filter((item) => !preservedKeys.has(item.preference_key)), (item) => item);
-  if (mine.includes(row) === inMyList || (inMyList && mine.length >= MAX_MY_CHAT_MODELS)) return rows;
+  if (mine.includes(row) === inMyList) return rows;
   if (!inMyList) {
     return rows.map((item) => item === row ? { ...item, is_pinned: false, is_favorite: false } : item);
   }

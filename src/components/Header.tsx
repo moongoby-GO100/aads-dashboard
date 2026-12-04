@@ -2,11 +2,16 @@
 import { useEffect, useState, useRef } from "react";
 import { useRouter } from "next/navigation";
 import { api } from "@/lib/api";
-import { logout } from "@/lib/auth";
+import { getMe, logout } from "@/lib/auth";
 
 const BASE_URL = process.env.NEXT_PUBLIC_API_URL || "https://aads.newtalk.kr/api/v1";
 
+export function HeaderAccount({ email }: { email?: string | null }) {
+  return email ? <span data-account={email} title={email} className="min-w-0 max-w-[min(12rem,60vw)] truncate text-xs text-gray-500">{email}</span> : null;
+}
+
 export default function Header({ title }: { title: string }) {
+  const [email, setEmail] = useState<string | null>(null);
   const [health, setHealth] = useState<string>("checking...");
   const [pipelineStatus, setPipelineStatus] = useState<string>("UNKNOWN");
   const router = useRouter();
@@ -16,6 +21,12 @@ export default function Header({ title }: { title: string }) {
     api.getHealth()
       .then(() => setHealth("API OK"))
       .catch(() => setHealth("API offline"));
+  }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    void getMe().then((user) => { if (!cancelled) setEmail(user?.email || null); });
+    return () => { cancelled = true; };
   }, []);
 
   // AADS-166: SSE 연결하여 헤더에 파이프라인 상태 dot 표시
@@ -85,6 +96,7 @@ export default function Header({ title }: { title: string }) {
           <span className="text-xs text-gray-500">{pipelineStatus}</span>
         </div>
         <span className="shrink-0 whitespace-nowrap text-sm text-gray-500">{health}</span>
+        <HeaderAccount email={email} />
         <button
           type="button"
           onClick={handleLogout}

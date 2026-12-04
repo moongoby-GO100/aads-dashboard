@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { applyPreferences } from "../../src/components/chat/ModelSelector";
 import {
-  groupChatModelsByProvider, isNewChatModel, MAX_MY_CHAT_MODELS, orderChatModels,
+  groupChatModelsByProvider, isNewChatModel, orderChatModels,
 } from "../../src/lib/chatModelOrder";
 import {
   buildChatModelEditSession, buildChatModelPreferencePayload, moveChatModelRows,
@@ -112,8 +112,8 @@ describe("shared chat model ordering", () => {
 });
 
 describe("My List editing and saving", () => {
-  it("preserves an older pinned overflow model exactly when previous models are off", () => {
-    const latest = Array.from({ length: MAX_MY_CHAT_MODELS }, (_, i) => model(`latest-${i}`, { is_latest: true }));
+  it("keeps an older pinned model visible when previous models are off", () => {
+    const latest = Array.from({ length: 10 }, (_, i) => model(`latest-${i}`, { is_latest: true }));
     const old = model("old", { is_latest: false });
     const catalog = model("catalog", { is_latest: true });
     const original = pref("old", { display_order: 317, is_pinned: true, is_favorite: true });
@@ -122,42 +122,42 @@ describe("My List editing and saving", () => {
       original,
     ]);
     const loadedOld = session.rows.find((row) => row.model_id === "old");
-    expect(session.hiddenKeys.has("anthropic:old")).toBe(true);
+    expect(session.hiddenKeys.has("anthropic:old")).toBe(false);
     expect(loadedOld?.original_preference).toEqual(original);
 
     const removed = setChatModelInMyList(session.rows, "anthropic:latest-0", false, session.hiddenKeys);
     const added = setChatModelInMyList(removed, "anthropic:catalog", true, session.hiddenKeys);
     const payload = buildChatModelPreferencePayload(added, session.hiddenKeys);
-    expect(payload.find((row) => row.model_id === "old")).toEqual(loadedOld?.original_preference);
-    expect(payload.find((row) => row.model_id === "catalog")).toMatchObject({ display_order: 100, is_pinned: true });
+    expect(payload.find((row) => row.model_id === "old")).toMatchObject({ display_order: 100, is_pinned: true, is_favorite: true });
+    expect(payload.find((row) => row.model_id === "catalog")).toMatchObject({ display_order: 110, is_pinned: true });
     expect(payload.find((row) => row.model_id === "latest-0")).toMatchObject({ display_order: 1000, is_pinned: false });
     expect(buildChatModelPreferencePayload(added).find((row) => row.model_id === "old"))
-      .toMatchObject({ display_order: 1010, is_pinned: false, is_favorite: false });
+      .toMatchObject({ display_order: 100, is_pinned: true, is_favorite: true });
   });
 
-  it("rejects an eleventh addition and allows a replacement after removing or hiding a member", () => {
-    const models = Array.from({ length: MAX_MY_CHAT_MODELS + 2 }, (_, index) => model(`m${index}`));
+  it("allows additions without a cap and retains hiding behavior", () => {
+    const models = Array.from({ length: 12 }, (_, index) => model(`m${index}`));
     const session = buildChatModelEditSession(models, []);
-    const full = models.slice(0, MAX_MY_CHAT_MODELS).reduce((rows, entry) =>
+    const added = models.reduce((rows, entry) =>
       setChatModelInMyList(rows, `anthropic:${entry.model_id}`, true), session.rows);
-    expect(ids(arrange(full).mine)).toEqual(ids(models).slice(0, 10));
-    expect(setChatModelInMyList(full, "anthropic:m10", true)).toBe(full);
-    const removed = setChatModelInMyList(full, "anthropic:m2", false);
-    const replaced = setChatModelInMyList(removed, "anthropic:m10", true);
-    expect(ids(arrange(replaced).mine).at(-1)).toBe("m10");
-    const hidden = toggleChatModelHidden(replaced, "anthropic:m3");
+    expect(ids(arrange(added).mine)).toEqual(ids(models));
+    const removed = setChatModelInMyList(added, "anthropic:m2", false);
+    const hidden = toggleChatModelHidden(removed, "anthropic:m3");
     expect(setChatModelInMyList(hidden, "anthropic:m3", true)).toBe(hidden);
     const restored = toggleChatModelHidden(hidden, "anthropic:m3");
-    expect(arrange(restored).mine).toHaveLength(9);
+    expect(arrange(restored).mine).toHaveLength(10);
     expect(arrange(restored).others.find((row) => row.model_id === "m3")?.is_hidden).toBe(false);
   });
 
-  it("loads the first ten stored memberships and supports drag insertion between non-adjacent rows", () => {
-    const models = Array.from({ length: 12 }, (_, index) => model(`m${index}`));
+  it("loads all 25 stored memberships, preserves them on save and supports drag insertion", () => {
+    const models = Array.from({ length: 25 }, (_, index) => model(`m${index}`));
     const session = buildChatModelEditSession(models, models.map(({ model_id }, index) =>
-      pref(model_id, { is_favorite: true, display_order: index * 13 })));
-    expect(session.overflowCount).toBe(2);
-    expect(ids(arrange(session.rows).others)).toEqual(["m10", "m11"]);
+      pref(model_id, { is_pinned: index % 2 === 0, is_favorite: index % 2 !== 0, display_order: index * 13 })));
+    expect(ids(arrange(session.rows).mine)).toEqual(ids(models));
+    expect(arrange(session.rows).others).toHaveLength(0);
+    const payload = buildChatModelPreferencePayload(session.rows).filter((row) => row.model_id !== "mixture");
+    expect(payload).toHaveLength(25);
+    expect(payload.every((row) => row.is_pinned && row.is_favorite)).toBe(true);
     const moved = moveChatModelRows(session.rows, "anthropic:m0", "anthropic:m3");
     expect(ids(arrange(moved).mine).slice(0, 5)).toEqual(["m1", "m2", "m3", "m0", "m4"]);
     expect(ids(arrange(moveChatModelRows(moved, "anthropic:m0", "anthropic:m1")).mine).slice(0, 5))
