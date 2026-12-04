@@ -1,129 +1,91 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useRef, useState, type HTMLAttributes, type ReactNode } from "react";
 
 import { api } from "@/lib/api";
+import {
+  chatModelProviderLabel, groupChatModelsByProvider, isNewChatModel, MAX_MY_CHAT_MODELS, orderChatModels,
+} from "@/lib/chatModelOrder";
 import ModelLatestToggle, { useModelLatestPreference } from "@/components/ModelLatestToggle";
 import {
-  buildChatModelEditSession, buildChatModelPreferencePayload, chatModelMoveTarget,
-  isModelBlocked, moveChatModelRows, toggleChatModelFlag as toggleModelFlag,
-  visibleChatModelRows, type ChatModelConfigRow, type LlmRegistryModel,
+  buildChatModelEditSession, buildChatModelPreferencePayload, isModelBlocked, moveChatModelRows,
+  setChatModelInMyList, toggleChatModelHidden, type ChatModelConfigRow, type LlmRegistryModel,
 } from "@/lib/modelAvailability";
 import ModelUnavailableBadge from "./ModelUnavailableBadge";
 
-/** 채팅창 모델 노출 순서.
- *
- * LLM 레지스트리 패널 안에 있던 것을 떼어내 '모델 설정' 탭으로 옮겼다.
- * 이건 "어떤 모델이 등록돼 있나"(레지스트리)가 아니라 "채팅창에 무엇을 어떤
- * 순서로 띄울까"(정책)라서, 러너 모델·지시서 생성·모델 라우팅과 같은 층이다.
- *
- * 모델 179개를 항상 다 그려 10,530px 이었다. 순서를 바꾸는 일은 보통 상위 몇
- * 개에서 일어나므로 검색 + 20개씩으로 줄인다. 순서 이동은 원본 배열 index 로
- * 해야 하므로 필터된 목록에도 원본 index 를 달고 다닌다 — 필터 후 index 로
- * 옮기면 엉뚱한 모델이 움직인다.
- *
- * 설계: aads-docs/docs/PRD-SETTINGS-UNIFIED-ACCOUNT-CARD-v1.0.md
- */
+const buttonClass = "min-h-11 min-w-11 rounded-md px-3 text-xs font-medium disabled:opacity-40";
+const buttonStyle = { background: "var(--bg-primary)", color: "var(--text-primary)", border: "1px solid var(--border)" };
+const secondaryText = { color: "var(--text-secondary)" };
+const noHiddenKeys: ReadonlySet<string> = new Set();
 
 interface ChatModelOrderRowProps {
   item: ChatModelConfigRow;
-  index: number;
-  rows: ChatModelConfigRow[];
-  preservedKeys?: ReadonlySet<string>;
-  onMove: (index: number, dir: -1 | 1) => void;
-  onToggle: (key: string, field: "is_hidden" | "is_favorite" | "is_pinned") => void;
+  isNew?: boolean;
+  handle?: ReactNode;
+  children?: ReactNode;
+  dropProps?: HTMLAttributes<HTMLLIElement>;
 }
 
-export function ChatModelOrderRow({ item, index, rows, preservedKeys, onMove, onToggle }: ChatModelOrderRowProps) {
+export function ChatModelOrderRow({ item, isNew, handle, children, dropProps }: ChatModelOrderRowProps) {
+  const blocked = isModelBlocked(item);
   return (
-    <div className="rounded-lg px-3 py-3 flex items-center gap-3 flex-wrap" style={{ background: "var(--bg-hover)", border: "1px solid var(--border)", opacity: isModelBlocked(item) ? 0.6 : 1 }}>
-      <span className="text-xs font-bold w-6 text-center" style={{ color: item.preference_key === "mixture" ? "var(--accent)" : "var(--text-secondary)" }}>
-        {item.preference_key === "mixture" ? "A" : index}
-      </span>
-      <div className="flex-1 min-w-0">
-        <div className="flex items-center gap-2 flex-wrap">
-          <span className="text-sm font-semibold" style={{ color: isModelBlocked(item) ? "var(--text-secondary)" : "var(--text-primary)" }}>
-            {item.is_pinned ? "📌 " : item.is_favorite ? "★ " : ""}{item.display_name}
+    <li {...dropProps} className="flex flex-wrap items-center gap-x-3 gap-y-2 rounded-lg border px-3 py-2"
+      style={{ background: "var(--bg-hover)", borderColor: "var(--border)", opacity: blocked ? 0.6 : 1, ...dropProps?.style }}>
+      {handle}
+      <div className="min-w-0 flex-[1_1_160px]">
+        <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+          <span className="break-all text-sm font-semibold" style={blocked ? secondaryText : { color: "var(--text-primary)" }}>
+            {item.display_name}
           </span>
-          <span className="text-xs px-1.5 py-0.5 rounded" style={{ background: "var(--bg-primary)", color: "var(--text-secondary)" }}>
-            {item.provider}
-          </span>
-          <span className="text-xs font-mono" style={{ color: "var(--text-secondary)" }}>{item.preference_key}</span>
-          <span className="text-xs" style={{ color: "var(--text-secondary)" }}>{item.cost_label}</span>
+          {isNew && <span className="rounded px-1.5 py-0.5 text-xs font-bold" style={{ color: "var(--accent)", background: "var(--bg-primary)" }}>NEW</span>}
           <ModelUnavailableBadge model={item} />
-          {item.is_hidden && (
-            <span className="text-xs px-1.5 py-0.5 rounded" style={{ background: "rgba(239,68,68,0.12)", color: "var(--danger)" }}>
-              hidden
-            </span>
-          )}
         </div>
+        <p className="break-all text-xs" style={secondaryText}>
+          {item.preference_key === "mixture" ? "항상 상단에 표시" : `${item.preference_key} · ${item.cost_label}`}
+        </p>
       </div>
-      <div className="flex items-center gap-2 shrink-0">
-        <button
-          onClick={() => onMove(index, -1)}
-          aria-label={`${item.display_name} 위로 이동`}
-          disabled={chatModelMoveTarget(rows, index, -1, preservedKeys) === null}
-          className="px-2 py-1 rounded text-xs disabled:opacity-30"
-          style={{ background: "var(--bg-primary)", color: "var(--text-primary)" }}
-        >
-          ▲
-        </button>
-        <button
-          onClick={() => onMove(index, 1)}
-          aria-label={`${item.display_name} 아래로 이동`}
-          disabled={chatModelMoveTarget(rows, index, 1, preservedKeys) === null}
-          className="px-2 py-1 rounded text-xs disabled:opacity-30"
-          style={{ background: "var(--bg-primary)", color: "var(--text-primary)" }}
-        >
-          ▼
-        </button>
-        <button
-          onClick={() => onToggle(item.preference_key, "is_pinned")}
-          disabled={isModelBlocked(item)}
-          className="px-2 py-1 rounded text-xs"
-          style={{ background: item.is_pinned ? "rgba(14,165,233,0.16)" : "var(--bg-primary)", color: item.is_pinned ? "#0ea5e9" : "var(--text-primary)" }}
-        >
-          상단 고정
-        </button>
-        <button
-          onClick={() => onToggle(item.preference_key, "is_favorite")}
-          disabled={isModelBlocked(item)}
-          className="px-2 py-1 rounded text-xs"
-          style={{ background: item.is_favorite ? "rgba(245,158,11,0.16)" : "var(--bg-primary)", color: item.is_favorite ? "#f59e0b" : "var(--text-primary)" }}
-        >
-          즐겨찾기
-        </button>
-        <button
-          onClick={() => onToggle(item.preference_key, "is_hidden")}
-          disabled={isModelBlocked(item)}
-          className="px-2 py-1 rounded text-xs"
-          style={{ background: item.is_hidden ? "rgba(239,68,68,0.16)" : "var(--bg-primary)", color: item.is_hidden ? "var(--danger)" : "var(--text-primary)" }}
-        >
-          {item.is_hidden ? "숨김 해제" : "숨김"}
-        </button>
-      </div>
-    </div>
+      {children && <div className="flex flex-wrap items-center gap-1.5">{children}</div>}
+    </li>
+  );
+}
+
+function ModelGroup({ label, count, open, children }: {
+  label: string;
+  count: number;
+  open?: boolean;
+  children: ReactNode;
+}) {
+  return (
+    <details open={open} className="rounded-lg border" style={{ borderColor: "var(--border)" }}>
+      <summary className="min-h-11 cursor-pointer px-3 py-3 text-sm font-semibold">
+        {label} <span className="ml-1 text-xs font-normal" style={secondaryText}>{count}개</span>
+      </summary>
+      <ul className="space-y-1.5 px-2 pb-2">{children}</ul>
+    </details>
   );
 }
 
 export default function ChatModelOrderPanel() {
   const [showPrevious, setShowPrevious] = useModelLatestPreference();
-  const [currentModels, setCurrentModels] = useState<string[]>([]);
+  const currentModels = useRef<string[] | null>(null);
+  const requestInFlight = useRef(false);
+  const draftVersion = useRef(0);
   const [latestHiddenKeys, setLatestHiddenKeys] = useState<ReadonlySet<string>>(new Set());
   const [chatRegistryModels, setChatRegistryModels] = useState<LlmRegistryModel[]>([]);
   const [chatModelConfigs, setChatModelConfigs] = useState<ChatModelConfigRow[]>([]);
+  const [overflowCount, setOverflowCount] = useState(0);
   const [modelQuery, setModelQuery] = useState("");
-  const [modelLimit, setModelLimit] = useState(20);
+  const [draggedKey, setDraggedKey] = useState<string | null>(null);
+  const [dropKey, setDropKey] = useState<string | null>(null);
   const [savingPrefs, setSavingPrefs] = useState(false);
   const [loading, setLoading] = useState(true);
   const [msg, setMsg] = useState("");
-
-  const flash = useCallback((text: string) => {
-    setMsg(text);
-    setTimeout(() => setMsg(""), 4000);
-  }, []);
+  const preservedKeys = showPrevious ? noHiddenKeys : latestHiddenKeys;
 
   const load = useCallback(async () => {
+    if (requestInFlight.current) return;
+    requestInFlight.current = true;
+    const requestedDraftVersion = draftVersion.current;
     setLoading(true);
     try {
       const [preferencesRes, modelsRes, routingRes] = await Promise.allSettled([
@@ -131,120 +93,238 @@ export default function ChatModelOrderPanel() {
         api.getLlmModels({ active_only: true, include_unavailable: true }),
         api.getModelRoutingPreferences(),
       ]);
-      const activeModels =
-        modelsRes.status === "fulfilled" && Array.isArray(modelsRes.value.models) ? modelsRes.value.models : [];
-      const preferences =
-        preferencesRes.status === "fulfilled" && Array.isArray(preferencesRes.value.preferences)
-          ? preferencesRes.value.preferences
-          : [];
-      setChatRegistryModels(activeModels);
+      if (modelsRes.status !== "fulfilled" || !Array.isArray(modelsRes.value.models)
+        || preferencesRes.status !== "fulfilled" || !Array.isArray(preferencesRes.value.preferences)) {
+        setMsg("채팅 모델 설정을 불러오지 못했습니다.");
+        return;
+      }
+
+      if (routingRes.status === "rejected" && currentModels.current !== null) {
+        setMsg("기본 모델 설정을 새로고침하지 못했습니다.");
+        return;
+      }
+      if (draftVersion.current !== requestedDraftVersion) return;
+
       const routing = routingRes.status === "fulfilled" ? routingRes.value : undefined;
       const defaults = (routing?.preferences || []).filter((row: { is_default?: boolean }) => row.is_default);
       const autoDefault = routing?.auto_routing?.default_model;
       const selectedModels = [...defaults, ...(autoDefault ? [autoDefault] : [])].map(
         (row: { provider?: string; model_id: string }) => row.provider ? `${row.provider}:${row.model_id}` : row.model_id,
       );
-      setCurrentModels(selectedModels);
-      const session = buildChatModelEditSession(activeModels, preferences, selectedModels);
+      const activeModels: LlmRegistryModel[] = modelsRes.value.models;
+      const session = buildChatModelEditSession(activeModels, preferencesRes.value.preferences, selectedModels);
+      setChatRegistryModels(activeModels);
+      currentModels.current = selectedModels;
       setChatModelConfigs(session.rows);
       setLatestHiddenKeys(session.hiddenKeys);
-      setMsg(
-        [preferencesRes, modelsRes].some((r) => r.status === "rejected") ? "일부 데이터 로드 실패" : "",
-      );
+      setOverflowCount(session.overflowCount);
+      setMsg(routingRes.status === "rejected" ? "기본 모델 설정을 불러오지 못했습니다." : "");
     } catch {
-      setMsg("채팅 모델 설정 로드 실패");
+      setMsg("채팅 모델 설정을 불러오지 못했습니다.");
     } finally {
+      requestInFlight.current = false;
       setLoading(false);
     }
   }, []);
 
   useEffect(() => { void load(); }, [load]);
 
-  const latest = useMemo(() => ({
-    hiddenKeys: showPrevious ? new Set<string>() : latestHiddenKeys,
-    hiddenCount: showPrevious ? 0 : latestHiddenKeys.size,
-  }), [showPrevious, latestHiddenKeys]);
+  const editRows = (update: (rows: ChatModelConfigRow[]) => ChatModelConfigRow[]) => {
+    if (savingPrefs) return;
+    draftVersion.current++;
+    setChatModelConfigs(update);
+  };
 
-  const moveChatModel = useCallback((index: number, dir: -1 | 1) => {
-    setChatModelConfigs((prev) => moveChatModelRows(prev, index, dir, latest.hiddenKeys));
-  }, [latest.hiddenKeys]);
+  const moveChatModel = (source: string, target: string) =>
+    editRows((rows) => moveChatModelRows(rows, source, target, preservedKeys));
 
-  const toggleChatModelFlag = useCallback((preferenceKey: string, field: "is_hidden" | "is_favorite" | "is_pinned") => {
-    setChatModelConfigs((prev) => toggleModelFlag(prev, preferenceKey, field, latest.hiddenKeys));
-  }, [latest.hiddenKeys]);
+  const clearDrag = () => {
+    setDraggedKey(null);
+    setDropKey(null);
+  };
 
-  const visibleChatModels = useMemo(
-    () => visibleChatModelRows(chatModelConfigs, modelQuery, modelLimit, latest.hiddenKeys),
-    [chatModelConfigs, modelQuery, modelLimit, latest.hiddenKeys],
-  );
-
-  const saveChatModelPreferences = useCallback(async () => {
+  const saveChatModelPreferences = async () => {
+    if (requestInFlight.current) return;
+    requestInFlight.current = true;
     setSavingPrefs(true);
     try {
-      const payload = buildChatModelPreferencePayload(chatModelConfigs, latest.hiddenKeys);
+      const payload = buildChatModelPreferencePayload(chatModelConfigs, preservedKeys);
       const res = await api.updateChatModelPreferences(payload);
-      const preferences = Array.isArray(res.preferences) ? res.preferences : [];
-      const session = buildChatModelEditSession(chatRegistryModels, preferences, currentModels);
+      const preferences = Array.isArray(res.preferences) ? res.preferences : payload;
+      const session = buildChatModelEditSession(chatRegistryModels, preferences, currentModels.current ?? []);
       setChatModelConfigs(session.rows);
       setLatestHiddenKeys(session.hiddenKeys);
-      flash("채팅 모델 노출 설정 저장 완료");
+      setOverflowCount(session.overflowCount);
+      setMsg("채팅 모델 노출 설정을 저장했습니다.");
     } catch {
-      flash("채팅 모델 노출 설정 저장 실패");
+      setMsg("채팅 모델 노출 설정을 저장하지 못했습니다.");
     } finally {
+      requestInFlight.current = false;
       setSavingPrefs(false);
     }
-  }, [chatModelConfigs, chatRegistryModels, currentModels, flash, latest.hiddenKeys]);
+  };
 
-  if (loading) {
-    return <p className="text-xs" style={{ color: "var(--text-secondary)" }}>불러오는 중...</p>;
+  if (loading && chatModelConfigs.length === 0) {
+    return <p className="text-xs" style={secondaryText}>채팅 모델 설정을 불러오는 중입니다.</p>;
+  }
+  if (chatModelConfigs.length === 0 && msg) {
+    return <div role="alert" className="flex flex-wrap items-center gap-2 text-sm">
+      {msg}
+      <button type="button" className={buttonClass} style={buttonStyle} onClick={() => void load()}>다시 시도</button>
+    </div>;
   }
 
+  const visibleConfigs = chatModelConfigs.filter((row) => !preservedKeys.has(row.preference_key));
+  const { automatic, mine, others } = orderChatModels(visibleConfigs, (row) => row);
+  const query = modelQuery.trim().toLowerCase();
+  const matches = (item: ChatModelConfigRow) =>
+    `${item.display_name} ${chatModelProviderLabel(item.provider)} ${item.preference_key}`.toLowerCase().includes(query);
+  const hidden = others.filter((item) => item.is_hidden);
+  const visible = others.filter((item) => !item.is_hidden && matches(item));
+  const now = Date.now();
+  const newlyEnabled = visible.filter((item) => !isModelBlocked(item) && isNewChatModel(item, now));
+  const newModels = new Set(newlyEnabled);
+  const providers = groupChatModelsByProvider(visible.filter((item) => !newModels.has(item)));
+  const atCapacity = mine.length >= MAX_MY_CHAT_MODELS;
+  const hiddenMatches = hidden.filter(matches);
+  const mineMatches = mine.filter(matches);
+
+  const toggleHidden = (key: string) => editRows((rows) => toggleChatModelHidden(rows, key));
+  const setMembership = (key: string, value: boolean) =>
+    editRows((rows) => setChatModelInMyList(rows, key, value, preservedKeys));
+
+  const catalogRow = (item: ChatModelConfigRow) => (
+    <ChatModelOrderRow key={item.preference_key} item={item} isNew={newModels.has(item)}>
+      {!isModelBlocked(item) && <>
+        <button type="button" className={buttonClass} style={buttonStyle} disabled={atCapacity}
+          aria-label={`${item.display_name} 내 목록에 추가`}
+          onClick={() => setMembership(item.preference_key, true)}>내 목록에 추가</button>
+        <button type="button" className={buttonClass} style={buttonStyle}
+          aria-label={`${item.display_name} 숨김`}
+          onClick={() => toggleHidden(item.preference_key)}>숨김</button>
+      </>}
+    </ChatModelOrderRow>
+  );
+
   return (
-    <div className="space-y-2">
-      {msg && <p className="text-xs" style={{ color: "var(--text-secondary)" }}>{msg}</p>}
-      <ModelLatestToggle showPrevious={showPrevious} hiddenCount={latest.hiddenCount}
-        onChange={(value) => { setShowPrevious(value); setModelLimit(20); }} />
-      <p className="text-xs" style={{ color: "var(--text-secondary)" }}>채팅 모델 목록에도 같은 설정이 적용됩니다.</p>
-    {/* 검색 + 저장을 한 줄에. 카드 제목은 바깥 섹션이 갖는다. */}
-    <div className="flex flex-wrap items-center gap-2 mb-3">
-      <input
-        value={modelQuery}
-        onChange={(e) => { setModelQuery(e.target.value); setModelLimit(20); }}
-        placeholder="모델 검색 (이름 · provider · 키)"
-        className="text-xs rounded px-2 py-1.5 flex-1 min-w-[180px]"
-        style={{ background: "var(--bg-primary)", border: "1px solid var(--border)", color: "var(--text-primary)" }}
-      />
-      <span className="text-xs" style={{ color: "var(--text-secondary)" }}>
-        {visibleChatModels.shown.length} / {visibleChatModels.matched.length}
-        {modelQuery ? ` (전체 ${chatModelConfigs.length})` : ""}
-      </span>
-      <button
-        onClick={() => void saveChatModelPreferences()}
-        disabled={savingPrefs}
-        className="px-4 py-2 rounded-lg text-sm font-bold"
-        style={{ background: "var(--accent)", color: "#fff", opacity: savingPrefs ? 0.6 : 1 }}
-      >
-        {savingPrefs ? "저장 중..." : "채팅 모델 설정 저장"}
-      </button>
-    </div>
+    <fieldset disabled={savingPrefs} className="min-w-0 space-y-5">
+      <div className="space-y-2">
+        <ModelLatestToggle showPrevious={showPrevious} hiddenCount={preservedKeys.size}
+          onChange={setShowPrevious} />
+        <p className="text-xs" style={secondaryText}>채팅 모델 목록에도 같은 설정이 적용됩니다.</p>
+        <div className="flex flex-wrap items-center gap-2">
+          <input type="search" value={modelQuery} onChange={(e) => setModelQuery(e.target.value)}
+            aria-label="모델 검색" placeholder="모델 검색 (이름 · 회사 · 키)"
+            className="min-h-11 min-w-0 flex-[1_1_200px] rounded-md px-3 text-sm" style={buttonStyle} />
+          <button type="button" className={buttonClass} style={buttonStyle} disabled={loading}
+            onClick={() => void load()}>새로고침</button>
+          <button type="button" disabled={loading} onClick={() => void saveChatModelPreferences()}
+            className="min-h-11 rounded-lg px-4 text-sm font-semibold disabled:opacity-60"
+            style={{ background: "var(--accent)", color: "#fff" }}>
+            {savingPrefs ? "저장 중..." : "채팅 모델 설정 저장"}
+          </button>
+        </div>
+        {loading && <p role="status" className="text-xs" style={secondaryText}>새로고침 중</p>}
+        {msg && <p role="status" className="text-xs" style={secondaryText}>{msg}</p>}
+      </div>
 
-    <div className="space-y-2">
-      {visibleChatModels.shown.map(({ item, index }) => (
-        <ChatModelOrderRow key={item.preference_key} item={item} index={index} rows={chatModelConfigs}
-          preservedKeys={latest.hiddenKeys}
-          onMove={moveChatModel} onToggle={toggleChatModelFlag} />
-      ))}
-    </div>
+      <ul className="space-y-1.5">
+        {automatic.map((item) => <ChatModelOrderRow key={item.preference_key} item={item} />)}
+      </ul>
 
-    {visibleChatModels.shown.length < visibleChatModels.matched.length && (
-      <button
-        onClick={() => setModelLimit((n) => n + 20)}
-        className="w-full mt-3 py-2 rounded-lg text-sm"
-        style={{ border: "1px dashed var(--border)", color: "var(--accent)", background: "transparent" }}
-      >
-        더 보기 ({visibleChatModels.matched.length - visibleChatModels.shown.length}개 남음)
-      </button>
-    )}
-    </div>
+      <section aria-labelledby="chat-model-my-list" className="space-y-2">
+        <div className="flex flex-wrap items-baseline gap-x-2 gap-y-1">
+          <h3 id="chat-model-my-list" className="text-sm font-bold">내 목록</h3>
+          <span className="text-xs" style={secondaryText}>{mine.length} / {MAX_MY_CHAT_MODELS}개</span>
+        </div>
+        <p className="text-xs" style={secondaryText}>
+          {atCapacity ? "최대 10개까지 등록할 수 있습니다. 추가하려면 내 목록에서 모델을 먼저 제거하세요."
+            : "자주 쓰는 모델을 추가하고, 끌거나 ▲▼ 버튼을 눌러 순서를 바꿀 수 있습니다."}
+        </p>
+        {overflowCount > 0 && <p className="text-xs" style={secondaryText}>
+          기존 고정·즐겨찾기 중 처음 10개를 내 목록에 표시합니다. 나머지 {overflowCount}개는 전체 모델에 표시됩니다.
+        </p>}
+        {mineMatches.length === 0 && <p className="text-xs" style={secondaryText}>
+          {query ? "검색에 맞는 내 목록 모델이 없습니다." : "내 목록에 추가한 모델이 없습니다."}
+        </p>}
+        <ul className="space-y-1.5">
+          {mineMatches.map((item) => {
+            const key = item.preference_key;
+            const index = mine.indexOf(item);
+            const previous = mine[index - 1];
+            const next = mine[index + 1];
+            return (
+              <ChatModelOrderRow key={key} item={item} dropProps={{
+                onDragOver: (event) => {
+                  if (!draggedKey || draggedKey === key || savingPrefs) return;
+                  event.preventDefault();
+                  event.dataTransfer.dropEffect = "move";
+                  setDropKey(key);
+                },
+                onDragLeave: (event) => {
+                  if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setDropKey(null);
+                },
+                onDrop: (event) => {
+                  if (!draggedKey) return;
+                  event.preventDefault();
+                  moveChatModel(draggedKey, key);
+                  clearDrag();
+                },
+                style: dropKey === key ? { outline: "2px solid var(--accent)", outlineOffset: "-2px" } : undefined,
+              }} handle={
+                <span aria-hidden="true" title="끌어서 순서 변경"
+                  className="grid h-11 w-11 shrink-0 cursor-grab place-items-center rounded-md text-base active:cursor-grabbing"
+                  style={buttonStyle} draggable={!savingPrefs}
+                  onDragStart={(event) => {
+                    event.dataTransfer.effectAllowed = "move";
+                    event.dataTransfer.setData("text/plain", key);
+                    setDraggedKey(key);
+                  }}
+                  onDragEnd={clearDrag}>⠿</span>
+              }>
+                <button type="button" className={buttonClass} style={buttonStyle} disabled={!previous}
+                  aria-label={`${item.display_name} 위로 이동`}
+                  onClick={() => previous && moveChatModel(key, previous.preference_key)}>▲</button>
+                <button type="button" className={buttonClass} style={buttonStyle} disabled={!next}
+                  aria-label={`${item.display_name} 아래로 이동`}
+                  onClick={() => next && moveChatModel(key, next.preference_key)}>▼</button>
+                <button type="button" className={buttonClass} style={buttonStyle}
+                  aria-label={`${item.display_name} 내 목록에서 제거`}
+                  onClick={() => setMembership(key, false)}>내 목록에서 제거</button>
+                <button type="button" className={buttonClass} style={buttonStyle}
+                  aria-label={`${item.display_name} 숨김`}
+                  onClick={() => toggleHidden(key)}>숨김</button>
+              </ChatModelOrderRow>
+            );
+          })}
+        </ul>
+      </section>
+
+      <section aria-labelledby="chat-model-catalog" className="space-y-2">
+        <h3 id="chat-model-catalog" className="text-sm font-bold">전체 모델</h3>
+        {newlyEnabled.length > 0 && <ModelGroup label="새로 켜진 모델" count={newlyEnabled.length} open>
+          {newlyEnabled.map(catalogRow)}
+        </ModelGroup>}
+        {providers.map(([provider, items]) => (
+          <ModelGroup key={`${provider}:${Boolean(query)}`} label={chatModelProviderLabel(provider)} count={items.length} open={Boolean(query)}>
+            {items.map(catalogRow)}
+          </ModelGroup>
+        ))}
+        {visible.length === 0 && <p className="text-xs" style={secondaryText}>
+          {query ? "검색에 맞는 전체 모델이 없습니다." : "전체 모델에 표시할 항목이 없습니다."}
+        </p>}
+        {hidden.length > 0 && (!query || hiddenMatches.length > 0) && (
+          <ModelGroup key={`hidden:${Boolean(query)}`} label="숨긴 모델" count={hidden.length} open={Boolean(query)}>
+            {hiddenMatches.map((item) => (
+              <ChatModelOrderRow key={item.preference_key} item={item} isNew={isNewChatModel(item, now)}>
+                <button type="button" className={buttonClass} style={buttonStyle}
+                  aria-label={`${item.display_name} 숨김 해제`}
+                  onClick={() => toggleHidden(item.preference_key)}>숨김 해제</button>
+              </ChatModelOrderRow>
+            ))}
+          </ModelGroup>
+        )}
+      </section>
+    </fieldset>
   );
 }

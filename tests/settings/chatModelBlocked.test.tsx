@@ -3,13 +3,14 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { ChatModelOrderRow } from "../../src/components/settings/ChatModelOrderPanel";
 import RunnerModelRow from "../../src/components/settings/RunnerModelRow";
 import ModelUnavailableBadge from "../../src/components/settings/ModelUnavailableBadge";
+import { orderChatModels } from "../../src/lib/chatModelOrder";
 import { api } from "../../src/lib/api";
 import {
   availableRunnerRegistryValues, buildChatModelConfigs, buildChatModelPreferencePayload,
-  buildRunnerModelGroups, buildRunnerModelValue, chatModelMoveTarget, formatModelRetryKst,
-  isModelBlocked, moveChatModelRows, moveRunnerModels, normalizeChatModelRows,
-  runnerModelGroupsWithFallback, runnerModelMoveTarget, toggleChatModelFlag,
-  unavailableRunnerModels, visibleChatModelRows,
+  buildRunnerModelGroups, buildRunnerModelValue, formatModelRetryKst,
+  isModelBlocked, moveChatModelRows, moveRunnerModels, setChatModelInMyList, toggleChatModelHidden,
+  runnerModelGroupsWithFallback, runnerModelMoveTarget,
+  unavailableRunnerModels,
   type ChatModelConfigRow, type ChatModelPreference, type LlmRegistryModel,
   type RunnerRegistryModel,
 } from "../../src/lib/modelAvailability";
@@ -32,14 +33,14 @@ function rowsWithMiddleBlocked(): ChatModelConfigRow[] {
     { provider: "anthropic", model_id: "alpha" }, blocked,
     { provider: "anthropic", model_id: "charlie" },
     { provider: "anthropic", model_id: "delta" },
-  ], [preference("alpha", 20), preference("blocked", 37, { is_hidden: true }),
-    preference("charlie", 50), preference("delta", 80)]);
+  ], [preference("alpha", 20, { is_pinned: true }), preference("blocked", 37, { is_hidden: true }),
+    preference("charlie", 50, { is_favorite: true }), preference("delta", 80, { is_pinned: true })]);
 }
 
-const ids = (rows: ChatModelConfigRow[]) => rows.map((row) => row.model_id);
+const ids = (rows: { model_id: string }[]) => rows.map((row) => row.model_id);
 const noop = () => {};
 function chatMarkup(rows: ChatModelConfigRow[], index: number) {
-  return renderToStaticMarkup(<ChatModelOrderRow item={rows[index]} index={index} rows={rows} onMove={noop} onToggle={noop} />);
+  return renderToStaticMarkup(<ChatModelOrderRow item={rows[index]} />);
 }
 function buttons(html: string) {
   return html.match(/<button\b[^>]*>/g) || [];
@@ -48,7 +49,7 @@ function buttons(html: string) {
 afterEach(() => vi.unstubAllGlobals());
 
 describe("(a) blocked chat row markup", () => {
-  it("renders gray reason and KST next-day retry badges, with all five controls disabled", () => {
+  it("renders gray reason and KST next-day retry badges on a read-only row", () => {
     const html = chatMarkup(rowsWithMiddleBlocked(), 2);
     expect(html).toContain("감지됨·사용 불가");
     expect(html).toContain("계정 권한 없음");
@@ -56,9 +57,8 @@ describe("(a) blocked chat row markup", () => {
     expect(html).toContain("03:30:00 KST");
     expect(html).toContain("opacity:0.6");
     expect(html).toContain("color:var(--text-secondary)");
-    expect(buttons(html)).toHaveLength(5);
-    for (const button of buttons(html)) expect(button).toContain('disabled=""');
-    expect(html).toContain("숨김 해제");
+    expect(buttons(html)).toHaveLength(0);
+    expect(html).not.toContain("숨김 해제");
   });
 
   it("handles absent reason and invalid or missing retry timestamps", () => {
@@ -70,77 +70,66 @@ describe("(a) blocked chat row markup", () => {
   });
 });
 
-describe("(b) full source movement indices, including search", () => {
-  it.each(["", " CHARLIE ", "anthropic:charlie"])("moves the clicked model across a middle blocked row (query=%j)", (query) => {
+describe("(b) movement uses My List model keys", () => {
+  it.each(["", " CHARLIE ", "anthropic:charlie"])("moves the searched model by key across the source's read-only row (query=%j)", (query) => {
     const rows = rowsWithMiddleBlocked();
     const before = structuredClone(rows);
-    const visible = visibleChatModelRows(rows, query, 20);
-    const clicked = visible.shown.find(({ item }) => item.model_id === "charlie")!;
-    expect(clicked.index).toBe(3);
-    expect(chatModelMoveTarget(rows, clicked.index, -1)).toBe(1);
-    const moved = moveChatModelRows(rows, clicked.index, -1);
-    expect(ids(moved)).toEqual(["mixture", "charlie", "blocked", "alpha", "delta"]);
+    const { mine } = orderChatModels(rows, (row) => row);
+    const clicked = mine.filter((row) => row.preference_key.includes(query.trim().toLowerCase()))
+      .find((row) => row.model_id === "charlie")!;
+    const moved = moveChatModelRows(rows, clicked.preference_key, "anthropic:alpha");
+    expect(ids(orderChatModels(moved, (row) => row).mine)).toEqual(["charlie", "alpha", "delta"]);
     expect(moved[2]).toBe(rows[2]);
-    expect(moved[4]).toEqual(rows[4]);
     expect(rows).toEqual(before);
-    expect(ids(moveChatModelRows(moved, 1, 1))).toEqual(ids(rows));
+    expect(ids(orderChatModels(moveChatModelRows(moved, "anthropic:charlie", "anthropic:alpha"), (row) => row).mine))
+      .toEqual(ids(mine));
   });
 
-  it("skips consecutive blocked rows and keeps boundaries and mixture fixed", () => {
+  it("rejects consecutive blocked rows, mixture and invalid move targets", () => {
     const rows = rowsWithMiddleBlocked();
     rows.splice(3, 0, { ...rows[2], preference_key: "anthropic:blocked2", model_id: "blocked2" });
-    expect(chatModelMoveTarget(rows, 4, -1)).toBe(1);
-    expect(ids(moveChatModelRows(rows, 4, -1))).toEqual(["mixture", "charlie", "blocked", "blocked2", "alpha", "delta"]);
-    for (const [index, dir] of [[0, 1], [1, -1], [2, 1], [3, -1], [5, 1], [-1, 1], [99, -1]] as const) {
-      expect(moveChatModelRows(rows, index, dir)).toBe(rows);
+    for (const key of ["mixture", "anthropic:blocked", "anthropic:blocked2", "missing"]) {
+      expect(moveChatModelRows(rows, key, "anthropic:alpha")).toBe(rows);
+      expect(moveChatModelRows(rows, "anthropic:charlie", key)).toBe(rows);
     }
-    expect(buttons(chatMarkup(rows, 1))[0]).toContain('disabled=""');
-    expect(buttons(chatMarkup(rows, 4))[0]).not.toContain('disabled=""');
   });
 
-  it("keeps source indices when the list is limited, and searches names/providers/keys", () => {
+  it("retains display names and provider keys for filtering the read-only rows", () => {
     const rows = rowsWithMiddleBlocked();
-    const all = visibleChatModelRows(rows, "anthropic", 2);
-    expect(all.matched).toHaveLength(4);
-    expect(all.shown.map(({ index }) => index)).toEqual([1, 2]);
-    expect(visibleChatModelRows(rows, "차단 모델", 20).shown[0].index).toBe(2);
+    const { others } = orderChatModels(rows, (row) => row);
+    expect(others[0]).toMatchObject({ display_name: "차단 모델", provider: "anthropic", preference_key: "anthropic:blocked" });
+    expect(chatMarkup(rows, 2)).toContain("anthropic:blocked");
   });
 });
 
-describe("(c) blocked server preferences remain immutable in the save payload", () => {
-  it.each([true, false])("retains sparse server order and is_hidden=%j through load, move, sort, toggle and save", (is_hidden) => {
+describe("(c) blocked server preferences are left out of the save payload", () => {
+  it.each([true, false])("excludes blocked server preferences with is_hidden=%j even after a draft edit", (is_hidden) => {
     const original = preference("blocked", 137, { is_hidden, is_pinned: true, is_favorite: true });
     const rows = buildChatModelConfigs([
       { provider: "anthropic", model_id: "alpha" }, blocked,
       { provider: "anthropic", model_id: "charlie" },
-    ], [preference("alpha", 20), original, preference("charlie", 40)]);
+    ], [preference("alpha", 20, { is_pinned: true }), original, preference("charlie", 40)]);
     const loaded = rows.find((row) => row.model_id === "blocked")!;
-    expect(loaded.display_order).toBe(137);
-    expect(loaded.is_hidden).toBe(is_hidden);
-    for (const field of ["is_hidden", "is_favorite", "is_pinned"] as const) {
-      expect(toggleChatModelFlag(rows, loaded.preference_key, field)).toBe(rows);
-    }
-    const moved = moveChatModelRows(rows, rows.findIndex((row) => row.model_id === "charlie"), -1);
-    const toggled = toggleChatModelFlag(moved, "anthropic:alpha", "is_favorite");
-    const payload = buildChatModelPreferencePayload(normalizeChatModelRows(toggled));
-    expect(payload.find((row) => row.model_id === "blocked")).toEqual(original);
-    expect(payload.find((row) => row.model_id === "alpha")?.is_favorite).toBe(true);
+    expect(loaded).toMatchObject({ is_hidden: false, is_pinned: false, is_favorite: false });
+    expect(setChatModelInMyList(rows, loaded.preference_key, true)).toBe(rows);
+    expect(toggleChatModelHidden(rows, loaded.preference_key)).toEqual(rows);
+    const edited = setChatModelInMyList(rows, "anthropic:charlie", true);
+    const payload = buildChatModelPreferencePayload(edited);
+    expect(payload.map((row) => row.model_id)).toEqual(["mixture", "alpha", "charlie"]);
     expect(payload[0].display_order).toBe(0);
-    expect(payload.every((row) => !("status" in row) && !("original_preference" in row))).toBe(true);
-    // Save is defensive even if an in-memory draft was changed outside the UI.
-    const tampered = rows.map((row) => row === loaded
-      ? { ...row, display_order: 999, is_hidden: !is_hidden, is_pinned: false, is_favorite: false } : row);
-    expect(buildChatModelPreferencePayload(tampered).find((row) => row.model_id === "blocked")).toEqual(original);
+    expect(payload.every((row) => !("status" in row))).toBe(true);
+    const tampered = edited.map((row) => row === loaded ? { ...row, ...original } : row);
+    expect(buildChatModelPreferencePayload(tampered)).toEqual(payload);
   });
 
-  it("uses registry settings when no preference exists and never merges providers sharing a model id", () => {
+  it("leaves blocked registry settings alone and keeps preferences provider-scoped", () => {
     const rows = buildChatModelConfigs([
       { ...blocked, display_order: 321, is_hidden: true },
       { provider: "codex", model_id: "blocked" },
     ], [preference("blocked", 444, { preference_key: "codex:blocked", provider: "codex" })]);
     const payload = buildChatModelPreferencePayload(rows);
-    expect(payload.find((row) => row.preference_key === "anthropic:blocked")).toMatchObject({ display_order: 321, is_hidden: true });
-    expect(rows.find((row) => row.provider === "codex")?.display_order).not.toBe(321);
+    expect(payload.find((row) => row.preference_key === "anthropic:blocked")).toBeUndefined();
+    expect(payload.find((row) => row.preference_key === "codex:blocked")).toMatchObject({ display_order: 1000, is_hidden: false });
   });
 });
 
@@ -183,26 +172,24 @@ describe("(d) existing runner cfg.models with unavailable models", () => {
 });
 
 describe("(e) responses without a status field keep legacy behavior", () => {
-  it("keeps mixture/pinned/favorite/order sorting, flags, movement and save numbering", () => {
+  it("uses saved My List order and keeps legacy cost and identity fields", () => {
     const models: LlmRegistryModel[] = [
-      { provider: "anthropic", model_id: "normal", is_active: false, display_order: 1, is_hidden: true },
+      { provider: "anthropic", model_id: "normal", display_order: 1, is_hidden: true },
       { provider: "anthropic", model_id: "favorite", input_cost: 0, output_cost: 0 },
       { provider: "anthropic", model_id: "pinned", input_cost: 3, output_cost: 15 },
     ];
     const rows = buildChatModelConfigs(models, [preference("favorite", 50, { is_favorite: true }),
       preference("pinned", 70, { is_pinned: true })]);
-    expect(ids(rows)).toEqual(["mixture", "pinned", "favorite", "normal"]);
-    expect(rows.map((row) => row.display_order)).toEqual([0, 20, 30, 40]);
-    expect(rows.map((row) => row.cost_label)).toEqual(["자동", "$3/$15", "무료", "변동"]);
-    expect(rows[3].is_hidden).toBe(false); // Legacy ignored registry preference fields.
+    expect(ids(orderChatModels(rows, (row) => row).mine)).toEqual(["favorite", "pinned"]);
+    expect(rows.map((row) => row.cost_label)).toEqual(["자동", "변동", "무료", "$3/$15"]);
+    expect(rows[1].is_hidden).toBe(false);
     expect(rows.every((row) => !isModelBlocked(row))).toBe(true);
-    const moved = moveChatModelRows(rows, 3, -1);
-    expect(ids(moved)).toEqual(["mixture", "pinned", "normal", "favorite"]);
-    expect(buildChatModelPreferencePayload(moved).map((row) => row.display_order)).toEqual([0, 20, 30, 40]);
-    expect(toggleChatModelFlag(rows, "anthropic:normal", "is_hidden").find((row) => row.model_id === "normal")?.is_hidden).toBe(true);
-    const html = chatMarkup(rows, 2);
-    expect(html).not.toContain("감지됨·사용 불가");
-    expect(buttons(html).every((button) => !button.includes('disabled=""'))).toBe(true);
+    const moved = moveChatModelRows(rows, "anthropic:pinned", "anthropic:favorite");
+    const payload = buildChatModelPreferencePayload(moved);
+    expect(ids(payload)).toEqual(["mixture", "pinned", "favorite", "normal"]);
+    expect(payload.map((row) => row.display_order)).toEqual([0, 10, 20, 1000]);
+    expect(toggleChatModelHidden(rows, "anthropic:normal").find((row) => row.model_id === "normal")?.is_hidden).toBe(true);
+    expect(chatMarkup(rows, 2)).not.toContain("감지됨·사용 불가");
   });
 
   it("keeps runner selectability, aliases and fallback behavior when status is absent", () => {

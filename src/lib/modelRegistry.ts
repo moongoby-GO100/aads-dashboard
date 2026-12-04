@@ -5,11 +5,12 @@
 // LlmRegistryWorkspacePanel 과 동일)를 쓰도록 한 곳에 모았다.
 // 하드코딩 폴백은 두지 않는다: 실패 시 마지막 성공 목록(localStorage) → 없으면 오류 상태.
 
+import type { ChatModelDates } from "./chatModelOrder";
 import { filterLatestModels, type LatestModelOptions, type ModelLatestMetadata } from "./modelLatest";
 
 import { useCallback, useEffect, useRef, useState } from "react";
 
-export interface RegistryModelRow extends ModelLatestMetadata {
+export interface RegistryModelRow extends ModelLatestMetadata, ChatModelDates {
   is_pinned?: boolean;
   is_favorite?: boolean;
   provider?: string;
@@ -52,7 +53,7 @@ export function registryDisplayName(model: RegistryModelRow): string {
 }
 
 /** 제공사별 그룹. 동일 model_id 가 여러 제공사에 있으면 option value 를 `provider:model_id` 로 구분. */
-export interface RegistryOption extends ModelLatestMetadata {
+export interface RegistryOption extends ModelLatestMetadata, ChatModelDates {
   model_id: string;
   preference_key: string;
   is_pinned?: boolean;
@@ -82,6 +83,9 @@ export function buildRegistryOptions(rows: RegistryModelRow[]): RegistryOption[]
       family: row.family,
       is_latest: row.is_latest,
       listing_class: row.listing_class,
+      release_date: row.release_date,
+      first_seen_at: row.first_seen_at,
+      last_verified_at: row.last_verified_at,
       is_pinned: row.is_pinned,
       is_favorite: row.is_favorite,
       provider,

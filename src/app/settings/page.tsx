@@ -816,10 +816,7 @@ export default function SettingsPage() {
               )}
               {modelSubTab === 3 && (
                 <section className="rounded-xl p-5" style={{ background: "var(--bg-card)", border: "1px solid var(--border)" }}>
-                  <h2 className="text-sm font-semibold mb-1" style={{ color: "var(--text-primary)" }}>채팅창 모델 노출 순서</h2>
-                  <p className="text-xs mb-4" style={{ color: "var(--text-secondary)" }}>
-                    채팅창 selector의 노출 순서, 즐겨찾기, 상단 고정, 숨김 여부를 설정합니다.
-                  </p>
+                  <h2 className="text-sm font-semibold mb-3" style={{ color: "var(--text-primary)" }}>채팅창 모델 노출 순서</h2>
                   <ChatModelOrderPanel />
                 </section>
               )}

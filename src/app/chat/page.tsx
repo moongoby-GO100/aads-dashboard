@@ -18,6 +18,7 @@ import ChatArtifactPanel from "./ChatArtifactPanel";
 import { ChatModelSaveQueue, saveChatModelFenced } from "@/lib/chatModelSave";
 import { readCache as readModelRegistryCache, writeCache as writeModelRegistryCache } from "@/lib/modelRegistry";
 import { filterLatestModels, type ModelLatestMetadata } from "@/lib/modelLatest";
+import { orderChatModels, type ChatModelDates } from "@/lib/chatModelOrder";
 import { useModelLatestPreference } from "@/components/ModelLatestToggle";
 import { CodePanel } from "@/components/CodePanel";
 import { GoalPanel } from "@/components/GoalPanel";
@@ -598,7 +599,7 @@ type ApiKeyInfoState = {
   keys?: AuthKeyStatus[];
 };
 
-type LlmRegistryModel = ModelLatestMetadata & {
+type LlmRegistryModel = ModelLatestMetadata & ChatModelDates & {
   provider: string;
   model_id: string;
   display_name?: string;
@@ -2610,22 +2611,6 @@ function buildNormalizedPreferenceMap(
     }
   }
   return normalized;
-}
-
-function compareSelectableModels(
-  a: SelectableModelOption,
-  b: SelectableModelOption,
-  preferenceMap: Map<string, ChatModelPreference>,
-): number {
-  const aPref = preferenceMap.get(a.preferenceKey) || preferenceMap.get(a.id);
-  const bPref = preferenceMap.get(b.preferenceKey) || preferenceMap.get(b.id);
-  if (!!aPref?.is_pinned !== !!bPref?.is_pinned) return aPref?.is_pinned ? -1 : 1;
-  if (!!aPref?.is_favorite !== !!bPref?.is_favorite) return aPref?.is_favorite ? -1 : 1;
-  const aOrder = aPref?.display_order ?? 1000;
-  const bOrder = bPref?.display_order ?? 1000;
-  if (aOrder !== bOrder) return aOrder - bOrder;
-  if (a.provider !== b.provider) return a.provider.localeCompare(b.provider);
-  return a.name.localeCompare(b.name);
 }
 
 function StreamingCaret({ height = 14, color = "var(--ct-accent)" }: { height?: number; color?: string }) {
@@ -5310,18 +5295,27 @@ export default function ChatPage() {
       const preference = preferenceMap.get(option.preferenceKey) || (!duplicateModelIds.has(row.model_id) ? preferenceMap.get(option.modelId) : undefined);
       return {
         ...option,
+        release_date: row.release_date,
+        first_seen_at: row.first_seen_at,
+        displayOrder: preference?.display_order,
         isPinned: preference?.is_pinned ?? false,
         isFavorite: preference?.is_favorite ?? false,
         isHidden: preference?.is_hidden ?? false,
       };
     });
     const activeOptionsMap = new Map(activeOptions.map((option) => [option.id, option]));
-    const orderedOptions = Array.from(activeOptionsMap.values())
-      .filter((option) => !option.isHidden || option.id === currentModelId || option.modelId === currentModelId)
-      .sort((a, b) => compareSelectableModels(a, b, preferenceMap))
+    const available = Array.from(activeOptionsMap.values())
+      .filter((option) => !option.isHidden || option.id === currentModelId || option.modelId === currentModelId);
+    const { automatic, mine, others } = orderChatModels(available, (option) => ({
+      model_id: option.modelId, provider: option.provider, display_name: option.name,
+      release_date: option.release_date, first_seen_at: option.first_seen_at,
+      display_order: option.displayOrder, is_hidden: option.isHidden,
+      is_pinned: option.isPinned, is_favorite: option.isFavorite,
+    }));
+    const orderedOptions = [...automatic, ...mine, ...others]
       .map((option) => ({
         ...option,
-        name: `${option.isPinned ? "📌 " : option.isFavorite ? "★ " : ""}${option.name}${option.isActive ? "" : " (비활성)"}`,
+        name: `${mine.includes(option) ? "★ " : ""}${option.name}${option.isActive ? "" : " (비활성)"}`,
       }));
 
     const options: SelectableModelOption[] = [autoOption, ...orderedOptions];

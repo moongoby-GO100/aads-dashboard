@@ -1,3 +1,6 @@
+import {
+  isAutomaticChatModel, isChatModelSelectable, MAX_MY_CHAT_MODELS, orderChatModels, type ChatModelDates,
+} from "./chatModelOrder";
 import { filterLatestModels, type ModelLatestMetadata } from "./modelLatest";
 
 /** Settings availability policy. Missing status keeps the legacy behavior. */
@@ -24,7 +27,7 @@ export function formatModelRetryKst(value: string | null | undefined): string {
   return `${part("year")}-${part("month")}-${part("day")} ${part("hour")}:${part("minute")}:${part("second")} KST`;
 }
 
-export interface LlmRegistryModel extends ModelAvailability, ModelLatestMetadata {
+export interface LlmRegistryModel extends ModelAvailability, ModelLatestMetadata, ChatModelDates {
   display_order?: number;
   is_hidden?: boolean;
   is_favorite?: boolean;
@@ -35,6 +38,9 @@ export interface LlmRegistryModel extends ModelAvailability, ModelLatestMetadata
   input_cost?: string | number | null;
   output_cost?: string | number | null;
   is_active?: boolean;
+  is_selectable?: boolean;
+  is_executable?: boolean;
+  metadata?: Record<string, unknown> | string | null;
 }
 
 export interface ChatModelPreference {
@@ -47,9 +53,8 @@ export interface ChatModelPreference {
   is_pinned: boolean;
 }
 
-export interface ChatModelConfigRow extends ChatModelPreference, ModelAvailability, ModelLatestMetadata {
+export interface ChatModelConfigRow extends ChatModelPreference, ModelAvailability, ModelLatestMetadata, ChatModelDates {
   original_preference?: Readonly<ChatModelPreference>;
-  loaded_preference?: Readonly<ChatModelPreference>;
   preference_key: string;
   display_name: string;
   provider: string;
@@ -64,16 +69,6 @@ function formatCostLabel(model: LlmRegistryModel): string {
   return `$${input}/$${output}`;
 }
 
-export function compareChatModelRows(a: ChatModelConfigRow, b: ChatModelConfigRow): number {
-  if (a.model_id === "mixture") return -1;
-  if (b.model_id === "mixture") return 1;
-  if (a.is_pinned !== b.is_pinned) return a.is_pinned ? -1 : 1;
-  if (a.is_favorite !== b.is_favorite) return a.is_favorite ? -1 : 1;
-  if (a.display_order !== b.display_order) return a.display_order - b.display_order;
-  if (a.provider !== b.provider) return a.provider.localeCompare(b.provider);
-  return a.display_name.localeCompare(b.display_name);
-}
-
 export function buildChatPreferenceKey(provider: string | undefined, modelId: string): string {
   const normalizedModel = (modelId || "").trim();
   if (!normalizedModel || normalizedModel === "mixture" || normalizedModel === "auto") return "mixture";
@@ -81,21 +76,16 @@ export function buildChatPreferenceKey(provider: string | undefined, modelId: st
   return `${normalizedProvider}:${normalizedModel}`;
 }
 
-function buildChatPreferenceMap(preferences: ChatModelPreference[]): Map<string, ChatModelPreference> {
+export function buildChatPreferenceMap(preferences: readonly ChatModelPreference[]): Map<string, ChatModelPreference> {
   const preferenceMap = new Map<string, ChatModelPreference>();
   for (const item of preferences) {
     const key = item.preference_key || buildChatPreferenceKey(item.provider, item.model_id);
     preferenceMap.set(key, item);
-    if (!item.preference_key && item.model_id) {
+    if (!item.preference_key && !item.provider) {
       preferenceMap.set(item.model_id, item);
     }
   }
   return preferenceMap;
-}
-
-export function normalizeChatModelRows(rows: ChatModelConfigRow[], preservedKeys: ReadonlySet<string> = new Set()): ChatModelConfigRow[] {
-  const sorted = [...rows].sort(compareChatModelRows);
-  return reindexChatModelRows(sorted, preservedKeys);
 }
 
 export function buildChatModelConfigs(
@@ -103,27 +93,33 @@ export function buildChatModelConfigs(
   preferences: ChatModelPreference[],
 ): ChatModelConfigRow[] {
   const preferenceMap = buildChatPreferenceMap(preferences);
-  const modelIdCounts = models.reduce((acc, model) => {
-    acc.set(model.model_id, (acc.get(model.model_id) || 0) + 1);
-    return acc;
-  }, new Map<string, number>());
-  const mixturePref = preferenceMap.get("mixture");
-  const baseRows: ChatModelConfigRow[] = [
+  const registryModels = models.filter((model) => !isAutomaticChatModel(model.model_id)
+    && (isChatModelSelectable(model) || isModelBlocked(model)));
+  const modelIdCounts = new Map<string, number>();
+  for (const model of registryModels) {
+    if (isChatModelSelectable(model)) {
+      modelIdCounts.set(model.model_id, (modelIdCounts.get(model.model_id) || 0) + 1);
+    }
+  }
+  const mixturePreference = preferenceMap.get("mixture");
+  const rows: ChatModelConfigRow[] = [
     {
       preference_key: "mixture",
       model_id: "mixture",
       display_name: "자동 라우팅 (혼합)",
       provider: "auto",
       cost_label: "자동",
-      display_order: mixturePref?.display_order ?? 0,
-      is_hidden: mixturePref?.is_hidden ?? false,
-      is_favorite: mixturePref?.is_favorite ?? false,
-      is_pinned: mixturePref?.is_pinned ?? true,
+      display_order: 0,
+      is_hidden: mixturePreference?.is_hidden ?? false,
+      is_favorite: mixturePreference?.is_favorite ?? false,
+      is_pinned: mixturePreference?.is_pinned ?? true,
     },
-    ...models.map((model, index) => {
+    ...registryModels.map((model, index) => {
       const preferenceKey = buildChatPreferenceKey(model.provider, model.model_id);
       const legacyPref = modelIdCounts.get(model.model_id) === 1 ? preferenceMap.get(model.model_id) : undefined;
-      const pref = preferenceMap.get(preferenceKey) || legacyPref;
+      const blocked = isModelBlocked(model);
+      const pref = blocked ? undefined : preferenceMap.get(preferenceKey) || legacyPref;
+      const registryPreference = !blocked && typeof model.is_latest === "boolean" ? model : undefined;
       return {
         preference_key: preferenceKey,
         model_id: model.model_id,
@@ -133,28 +129,33 @@ export function buildChatModelConfigs(
         family: model.family,
         is_latest: model.is_latest,
         listing_class: model.listing_class,
+        release_date: model.release_date,
+        first_seen_at: model.first_seen_at,
+        last_verified_at: model.last_verified_at,
         status: model.status,
         unavailable_reason: model.unavailable_reason,
         next_retry_at: model.next_retry_at,
-        display_order: pref?.display_order ?? (isModelBlocked(model) || typeof model.is_latest === "boolean" ? model.display_order : undefined) ?? (index + 2) * 10,
-        is_hidden: pref?.is_hidden ?? (isModelBlocked(model) || typeof model.is_latest === "boolean" ? model.is_hidden : undefined) ?? false,
-        is_favorite: pref?.is_favorite ?? (isModelBlocked(model) || typeof model.is_latest === "boolean" ? model.is_favorite : undefined) ?? false,
-        is_pinned: pref?.is_pinned ?? (isModelBlocked(model) || typeof model.is_latest === "boolean" ? model.is_pinned : undefined) ?? false,
+        display_order: pref?.display_order ?? registryPreference?.display_order ?? (index + 2) * 10,
+        is_hidden: pref?.is_hidden ?? registryPreference?.is_hidden ?? false,
+        is_favorite: pref?.is_favorite ?? registryPreference?.is_favorite ?? false,
+        is_pinned: pref?.is_pinned ?? registryPreference?.is_pinned ?? false,
       };
     }),
   ];
-  return normalizeChatModelRows(baseRows.map((row) => ({
-    ...row, original_preference: chatPreferencePayload(row),
-  }))).map((row) => ({ ...row, loaded_preference: chatPreferencePayload(row) }));
+  return rows.map((row) => ({ ...row, original_preference: chatPreferencePayload(row) }));
 }
 
-/** Capture visibility from server preferences once per load/save response. */
+/** Capture previous-model visibility once per load/save response. */
 export function buildChatModelEditSession(
   models: LlmRegistryModel[], preferences: ChatModelPreference[], currentModels: readonly string[] = [],
 ) {
-  const rows = buildChatModelConfigs(models, preferences);
+  const loaded = buildChatModelConfigs(models, preferences);
+  const { automatic, mine, others, overflowCount } = orderChatModels(loaded, (row) => row);
+  const rows = [...automatic, ...mine, ...others.map((row) => (
+    row.is_pinned || row.is_favorite ? { ...row, is_pinned: false, is_favorite: false } : row
+  ))];
   const { hiddenKeys } = filterLatestModels(rows, { currentModels });
-  return { rows, hiddenKeys };
+  return { rows, hiddenKeys, overflowCount };
 }
 
 export interface RunnerRegistryModel extends ModelAvailability {
@@ -252,7 +253,6 @@ export function buildRunnerModelGroups(models: RunnerRegistryModel[]): RunnerAva
   return Array.from(grouped.entries()).map(([group, items]) => ({ group, models: items }));
 }
 
-// Fixed rows retain the exact server preference, including sparse order values.
 function chatPreferencePayload(row: ChatModelConfigRow): ChatModelPreference {
   return {
     preference_key: row.preference_key, provider: row.provider, model_id: row.model_id,
@@ -261,30 +261,63 @@ function chatPreferencePayload(row: ChatModelConfigRow): ChatModelPreference {
   };
 }
 
-function isChatModelRowDirty(row: ChatModelConfigRow): boolean {
-  // Loading normalizes sparse server orders. Compare against that initial draft,
-  // while retaining original_preference for exact preservation on save.
-  const baseline = row.loaded_preference || row.original_preference;
-  return !baseline || row.display_order !== baseline.display_order
-    || row.is_hidden !== baseline.is_hidden || row.is_pinned !== baseline.is_pinned
-    || row.is_favorite !== baseline.is_favorite;
+export function buildChatModelPreferencePayload(
+  rows: ChatModelConfigRow[], preservedKeys: ReadonlySet<string> = new Set(),
+): ChatModelPreference[] {
+  const writable = rows.filter((row) => !isModelBlocked(row));
+  const preserved = writable.filter((row) => preservedKeys.has(row.preference_key));
+  const { automatic, mine, others } = orderChatModels(
+    writable.filter((row) => !preservedKeys.has(row.preference_key)), (row) => row,
+  );
+  return [
+    ...automatic.map((row) => chatPreferencePayload(row)),
+    ...mine.map((row, index) => chatPreferencePayload({
+      ...row, display_order: (index + 1) * 10, is_pinned: true, is_favorite: true,
+    })),
+    ...others.map((row, index) => chatPreferencePayload({
+      ...row, display_order: 1000 + index * 10, is_pinned: false, is_favorite: false,
+    })),
+    ...preserved.map((row) => row.original_preference ?? chatPreferencePayload(row)),
+  ];
 }
 
-function preserveChatModelRow(row: ChatModelConfigRow, hiddenKeys: ReadonlySet<string>): boolean {
-  return isModelBlocked(row) || (hiddenKeys.has(row.preference_key) && !isChatModelRowDirty(row));
-}
-
-function reindexChatModelRows(rows: ChatModelConfigRow[], preservedKeys: ReadonlySet<string> = new Set()): ChatModelConfigRow[] {
-  return rows.map((row, index) => preserveChatModelRow(row, preservedKeys) ? row : {
-    ...row, display_order: row.preference_key === "mixture" ? 0 : (index + 1) * 10,
+export function moveChatModelRows(
+  rows: ChatModelConfigRow[], sourceKey: string, targetKey: string, preservedKeys: ReadonlySet<string> = new Set(),
+): ChatModelConfigRow[] {
+  const { mine } = orderChatModels(rows.filter((row) => !preservedKeys.has(row.preference_key)), (row) => row);
+  const source = mine.findIndex((row) => row.preference_key === sourceKey);
+  const target = mine.findIndex((row) => row.preference_key === targetKey);
+  if (source === -1 || target === -1 || source === target) return rows;
+  const [moved] = mine.splice(source, 1);
+  mine.splice(target, 0, moved);
+  const orders = new Map(mine.map((row, index) => [row.preference_key, (index + 1) * 10]));
+  return rows.map((row) => {
+    const displayOrder = orders.get(row.preference_key);
+    return displayOrder === undefined ? row : { ...row, display_order: displayOrder };
   });
 }
 
-export function buildChatModelPreferencePayload(rows: ChatModelConfigRow[], preservedKeys: ReadonlySet<string> = new Set()): ChatModelPreference[] {
-  return rows.map((row, index) => preserveChatModelRow(row, preservedKeys) && row.original_preference
-    ? { ...row.original_preference }
-    : chatPreferencePayload({ ...row, display_order: isModelBlocked(row) ? row.display_order
-      : row.preference_key === "mixture" ? 0 : (index + 1) * 10 }));
+export function setChatModelInMyList(
+  rows: ChatModelConfigRow[], key: string, inMyList: boolean, preservedKeys: ReadonlySet<string> = new Set(),
+): ChatModelConfigRow[] {
+  const row = rows.find((item) => item.preference_key === key);
+  if (!row || preservedKeys.has(key) || isAutomaticChatModel(row.model_id) || isModelBlocked(row) || row.is_hidden) return rows;
+  const { mine } = orderChatModels(rows.filter((item) => !preservedKeys.has(item.preference_key)), (item) => item);
+  if (mine.includes(row) === inMyList || (inMyList && mine.length >= MAX_MY_CHAT_MODELS)) return rows;
+  if (!inMyList) {
+    return rows.map((item) => item === row ? { ...item, is_pinned: false, is_favorite: false } : item);
+  }
+  const order = new Map([...mine, row].map((item, index) => [item.preference_key, (index + 1) * 10]));
+  return rows.map((item) => {
+    const displayOrder = order.get(item.preference_key);
+    return displayOrder === undefined ? item : { ...item, display_order: displayOrder, is_pinned: true, is_favorite: true };
+  });
+}
+
+export function toggleChatModelHidden(rows: ChatModelConfigRow[], key: string): ChatModelConfigRow[] {
+  return rows.map((row) => row.preference_key === key && !isModelBlocked(row) && !isAutomaticChatModel(row.model_id)
+    ? { ...row, is_hidden: !row.is_hidden, is_pinned: false, is_favorite: false }
+    : row);
 }
 
 // Indices always refer to the full source list; fixed rows stay in their slots.
@@ -294,32 +327,6 @@ function movableTarget<T>(rows: T[], index: number, dir: -1 | 1, fixed: (row: T)
     if (!fixed(rows[target])) return target;
   }
   return null;
-}
-
-export function chatModelMoveTarget(rows: ChatModelConfigRow[], index: number, dir: -1 | 1, preservedKeys: ReadonlySet<string> = new Set()): number | null {
-  return movableTarget(rows, index, dir, (row) => row.preference_key === "mixture" || isModelBlocked(row) || preservedKeys.has(row.preference_key));
-}
-
-export function moveChatModelRows(rows: ChatModelConfigRow[], index: number, dir: -1 | 1, preservedKeys: ReadonlySet<string> = new Set()): ChatModelConfigRow[] {
-  const target = chatModelMoveTarget(rows, index, dir, preservedKeys);
-  if (target === null) return rows;
-  const next = [...rows];
-  [next[index], next[target]] = [next[target], next[index]];
-  return reindexChatModelRows(next, preservedKeys);
-}
-
-export function toggleChatModelFlag(rows: ChatModelConfigRow[], key: string, field: "is_hidden" | "is_favorite" | "is_pinned", preservedKeys: ReadonlySet<string> = new Set()): ChatModelConfigRow[] {
-  const row = rows.find((item) => item.preference_key === key);
-  if (!row || isModelBlocked(row) || preservedKeys.has(key)) return rows;
-  return normalizeChatModelRows(rows.map((item) => item.preference_key === key ? { ...item, [field]: !item[field] } : item), preservedKeys);
-}
-
-export function visibleChatModelRows(rows: ChatModelConfigRow[], query: string, limit: number, excludedKeys: ReadonlySet<string> = new Set()) {
-  const q = query.trim().toLowerCase();
-  const withIndex = rows.map((item, index) => ({ item, index })).filter(({ item }) => !excludedKeys.has(item.preference_key));
-  const matched = q ? withIndex.filter(({ item }) =>
-    `${item.display_name} ${item.provider} ${item.preference_key}`.toLowerCase().includes(q)) : withIndex;
-  return { matched, shown: matched.slice(0, limit) };
 }
 
 export function unavailableRunnerModels(models: RunnerRegistryModel[]): Map<string, RunnerRegistryModel> {

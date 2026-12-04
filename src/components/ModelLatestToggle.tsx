@@ -33,7 +33,7 @@ export default function ModelLatestToggle({ showPrevious, hiddenCount, onChange 
   onChange: (value: boolean) => void;
 }) {
   return <div className="flex flex-wrap items-center gap-2 text-xs" style={{ color: "var(--text-secondary)" }}>
-    <label className="flex items-center gap-1 cursor-pointer">
+    <label className="flex min-h-11 items-center gap-2 cursor-pointer">
       <input type="checkbox" checked={showPrevious} onChange={(event) => onChange(event.target.checked)} />
       이전 모델 보기
     </label>

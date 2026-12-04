@@ -1,14 +1,15 @@
 "use client";
 
-import { Fragment, useEffect, useRef, useState } from "react";
+import { Fragment, useEffect, useState } from "react";
 import { api, type AutoRouting } from "@/lib/api";
 import { useModelLatestPreference } from "@/components/ModelLatestToggle";
 import {
   buildLatestRegistryOptions,
-  groupByProvider,
+  type RegistryOption,
   useModelRegistry,
-  type RegistryStatus,
 } from "@/lib/modelRegistry";
+import { chatModelProviderLabel, groupChatModelsByProvider, isAutomaticChatModel, orderChatModels } from "@/lib/chatModelOrder";
+import { buildChatPreferenceMap, type ChatModelPreference } from "@/lib/modelAvailability";
 
 // 모델 목록은 DB(llm_models) 레지스트리를 API 로 조회한다. 여기에는 모델 ID 를 두지 않는다.
 // 저장 형식(선택값 = model_id, 중복 시 provider:model_id)과 기본 선택값만 호환용으로 유지한다.
@@ -30,67 +31,26 @@ export const CHAT_MODEL_OPTIONS: ChatModelOption[] = [
   { id: "deep-research", label: "Deep Research", cost: "~$3",  description: "심층 연구 모드", isDeepResearch: true },
 ];
 
-// ─── chat-preferences API 타입 ──────────────────────────────────────────────
+type ChatRegistryOption = RegistryOption & { display_order?: number; is_hidden?: boolean };
 
-interface ChatModelPreference {
-  preference_key: string;
-  provider: string;
-  model_id: string;
-  display_order: number;
-  is_hidden: boolean;
-  is_favorite: boolean;
-  is_pinned: boolean;
-}
+export function applyPreferences(
+  options: ChatRegistryOption[], preferences: readonly ChatModelPreference[] | null, currentValue: string,
+): ChatRegistryOption[] {
+  if (!preferences?.length) return options;
 
-// ─── preferences 적용 헬퍼 ──────────────────────────────────────────────────
-
-/**
- * CHAT_MODEL_OPTIONS를 chat-preferences API 결과로 필터·정렬한다.
- * - mixture / auto 는 항상 맨 위 고정
- * - is_hidden=true 모델 제외 (단, 현재 선택된 value 는 유지)
- * - is_pinned=true → 상단, is_favorite=true → 그 다음, display_order → 오름차순
- * - preferences 에 없는 항목은 원본 순서 유지
- * - preferences 가 비어 있으면 원본 반환 (폴백)
- */
-function applyPreferences(
-  options: ChatModelOption[],
-  preferences: ChatModelPreference[],
-  currentValue: string,
-): ChatModelOption[] {
-  if (preferences.length === 0) return options;
-
-  const prefMap = new Map<string, ChatModelPreference>();
-  for (const pref of preferences) {
-    prefMap.set(pref.model_id, pref);
-    if (pref.preference_key && pref.preference_key !== pref.model_id) {
-      prefMap.set(pref.preference_key, pref);
-    }
-  }
-
-  const mixtureIds = new Set(["mixture", "auto"]);
-  const mixtureOptions = options.filter((o) => mixtureIds.has(o.id));
-  const restOptions    = options.filter((o) => !mixtureIds.has(o.id));
-
-  const originalOrder = new Map(restOptions.map((o, i) => [o.id, i]));
-
-  const filtered = restOptions.filter((o) => {
-    const pref = prefMap.get(o.id);
-    if (pref?.is_hidden && o.id !== currentValue) return false;
-    return true;
-  });
-
-  const sorted = [...filtered].sort((a, b) => {
-    const pa = prefMap.get(a.id);
-    const pb = prefMap.get(b.id);
-    if (!!pa?.is_pinned !== !!pb?.is_pinned) return pa?.is_pinned ? -1 : 1;
-    if (!!pa?.is_favorite !== !!pb?.is_favorite) return pa?.is_favorite ? -1 : 1;
-    const ao = pa?.display_order ?? 1000;
-    const bo = pb?.display_order ?? 1000;
-    if (ao !== bo) return ao - bo;
-    return (originalOrder.get(a.id) ?? 9999) - (originalOrder.get(b.id) ?? 9999);
-  });
-
-  return [...mixtureOptions, ...sorted];
+  const preferenceMap = buildChatPreferenceMap(preferences);
+  return options.map((option) => {
+    const preference = preferenceMap.get(option.preference_key)
+      ?? (option.value === option.model_id ? preferenceMap.get(option.model_id) : undefined);
+    return {
+      ...option,
+      display_order: preference?.display_order,
+      is_hidden: preference?.is_hidden,
+      is_pinned: preference?.is_pinned ?? option.is_pinned,
+      is_favorite: preference?.is_favorite ?? option.is_favorite,
+    };
+  }).filter((option) => isAutomaticChatModel(option.model_id) || !option.is_hidden
+    || option.value === currentValue || option.preference_key === currentValue || option.model_id === currentValue);
 }
 
 // ─── API 호출 ────────────────────────────────────────────────────────────────
@@ -100,7 +60,7 @@ const _API_BASE =
     ? process.env.NEXT_PUBLIC_API_URL
     : "https://aads.newtalk.kr/api/v1";
 
-async function fetchChatPreferences(): Promise<ChatModelPreference[]> {
+async function fetchChatPreferences(): Promise<ChatModelPreference[] | null> {
   try {
     const token =
       typeof window !== "undefined" ? localStorage.getItem("aads_token") : null;
@@ -110,12 +70,32 @@ async function fetchChatPreferences(): Promise<ChatModelPreference[]> {
       headers,
       cache: "no-store",
     });
-    if (!res.ok) return [];
+    if (!res.ok) return null;
     const data: { preferences?: ChatModelPreference[] } = await res.json();
-    return Array.isArray(data.preferences) ? data.preferences : [];
+    return Array.isArray(data.preferences) ? data.preferences : null;
   } catch {
-    return [];
+    return null;
   }
+}
+
+function useChatPreferences(autoRefresh: boolean) {
+  const [preferences, setPreferences] = useState<ChatModelPreference[] | null>(null);
+  useEffect(() => {
+    let request = 0;
+    const refresh = () => {
+      const currentRequest = ++request;
+      void fetchChatPreferences().then((next) => {
+        if (currentRequest === request && next) setPreferences(next);
+      });
+    };
+    refresh();
+    if (autoRefresh) window.addEventListener("focus", refresh);
+    return () => {
+      request++;
+      if (autoRefresh) window.removeEventListener("focus", refresh);
+    };
+  }, [autoRefresh]);
+  return preferences;
 }
 
 function useAutoRouting() {
@@ -145,21 +125,6 @@ function intentDescription(routing?: AutoRouting) {
 
 // ─── 공용 UI ─────────────────────────────────────────────────────────────────
 
-const PROVIDER_LABELS: Record<string, string> = {
-  anthropic: "Anthropic",
-  openai: "OpenAI",
-  codex: "Codex CLI (GPT)",
-  google: "Google",
-  gemini: "Gemini",
-  groq: "Groq",
-  deepseek: "DeepSeek",
-  openrouter: "OpenRouter",
-  alibaba: "Alibaba/Qwen",
-  qwen: "Qwen",
-  kimi: "Kimi (Moonshot)",
-  minimax: "MiniMax",
-};
-
 /** 목록 로드 실패(캐시도 없음) 시 복구 UI. 하드코딩 폴백을 대신한다. */
 function RegistryRecovery({ onRetry }: { onRetry: () => void }) {
   return (
@@ -177,12 +142,24 @@ function RegistryRecovery({ onRetry }: { onRetry: () => void }) {
   );
 }
 
-function useRegistryGroups(autoRefresh: boolean, currentModels: string[], preferences: ChatModelPreference[]) {
+function useRegistryGroups(autoRefresh: boolean, value: string, defaultModel?: AutoRouting["default_model"]) {
   const { rows, status, retry } = useModelRegistry({ autoRefresh });
+  const preferences = useChatPreferences(autoRefresh);
   const [showPrevious] = useModelLatestPreference();
-  const latest = buildLatestRegistryOptions(rows, { showPrevious, currentModels, preferences });
-  const options = latest.visible;
-  return { options, groups: groupByProvider(options), status: status as RegistryStatus, retry };
+  const currentModels = [value, ...(defaultModel ? [`${defaultModel.provider}:${defaultModel.model_id}`] : [])];
+  const { visible } = buildLatestRegistryOptions(rows, { showPrevious, currentModels, preferences: preferences ?? undefined });
+  const options = applyPreferences(visible, preferences, value);
+  const { automatic, mine, others } = preferences?.length
+    ? orderChatModels(options, (option) => ({ ...option, display_name: option.label }))
+    : {
+        automatic: options.filter((option) => isAutomaticChatModel(option.model_id)),
+        mine: [],
+        others: options.filter((option) => !isAutomaticChatModel(option.model_id)),
+      };
+  return {
+    options, automatic, mine, groups: groupChatModelsByProvider(others),
+    status, retry,
+  };
 }
 
 // ─── ChatModelSelector ───────────────────────────────────────────────────────
@@ -195,52 +172,22 @@ interface ChatModelSelectorProps {
 
 export function ChatModelSelector({ value, onChange, compact }: ChatModelSelectorProps) {
   const routing = useAutoRouting();
-  const [prefs, setPrefs] = useState<ChatModelPreference[]>([]);
-  const defaultModel = routing?.default_model;
-  const { options, groups, status, retry } = useRegistryGroups(true,
-    [value, ...(defaultModel ? [`${defaultModel.provider}:${defaultModel.model_id}`] : [])], prefs);
-  const valueRef = useRef(value);
-
-  useEffect(() => {
-    valueRef.current = value;
-  }, [value]);
-
-  useEffect(() => {
-    let live = true;
-    const refresh = () => {
-      void fetchChatPreferences().then((next) => {
-        if (live) setPrefs(next);
-      });
-    };
-    refresh();
-    window.addEventListener("focus", refresh);
-    return () => {
-      live = false;
-      window.removeEventListener("focus", refresh);
-    };
-  }, []);
+  const { options, automatic, mine, groups, status, retry } = useRegistryGroups(true, value, routing?.default_model);
 
   if (status === "error" && options.length === 0) return <RegistryRecovery onRetry={() => void retry()} />;
 
-  const modeOptions: ChatModelOption[] = CHAT_MODEL_OPTIONS.map((o) => ({ ...o, isSelectable: true }));
-  const registryOptions: ChatModelOption[] = options.map((o) => ({
-    id: o.value,
-    label: o.label,
-    cost: o.cost,
-    description: o.provider,
-    isSelectable: true,
-  }));
-  const visible = applyPreferences([...modeOptions, ...registryOptions], prefs, value);
-  const visibleIds = new Set(visible.map((o) => o.id));
-  const providerOf = new Map(options.map((o) => [o.value, o.provider]));
-  const isMode = (id: string) => CHAT_MODEL_OPTIONS.some((m) => m.id === id);
-  const modes = visible.filter((o) => isMode(o.id) || o.id === "mixture");
-  // 현재 선택값이 목록에 없어도(기존 세션 호환) select 가 값을 잃지 않도록 항목을 하나 유지한다.
-  const orphan = value && !visibleIds.has(value) && value !== "mixture" ? value : null;
-  const selected = visible.find((m) => m.id === value) ?? visible[0];
-  const grouped = groups
-    .map(([provider]) => [provider, visible.filter((o) => providerOf.get(o.id) === provider)] as const)
-    .filter(([, list]) => list.length > 0);
+  const automaticModes: ChatModelOption[] = [
+    ...CHAT_MODEL_OPTIONS.filter((mode) => isAutomaticChatModel(mode.id)),
+    ...automatic.filter((option) => !CHAT_MODEL_OPTIONS.some((mode) => mode.id === option.value))
+      .map((option) => ({ id: option.value, label: option.label, cost: option.cost, description: option.provider })),
+  ];
+  const otherModes = CHAT_MODEL_OPTIONS.filter((mode) => !isAutomaticChatModel(mode.id));
+  const modes = [...automaticModes, ...otherModes];
+  // 현재 선택값이 목록에 없어도 이전 세션의 값은 유지한다.
+  const orphan = value && !options.some((option) => option.value === value) && !modes.some((mode) => mode.id === value);
+  const selected = options.find((option) => option.value === value);
+  const selectedMode = modes.find((mode) => mode.id === value) ?? modes[0];
+  const isDeepResearch = !selected && selectedMode.isDeepResearch;
 
   return (
     <div className={`relative flex flex-wrap min-w-0 items-center ${compact ? "gap-1" : "gap-2"}`}>
@@ -257,24 +204,26 @@ export function ChatModelSelector({ value, onChange, compact }: ChatModelSelecto
           minWidth: compact ? "120px" : "160px",
         }}
         aria-label="채팅 모델 선택"
-        title={["auto", "mixture"].includes(value) ? intentDescription(routing) : selected?.description}
+        title={["auto", "mixture"].includes(value) ? intentDescription(routing) : selected?.provider ?? selectedMode.description}
       >
-        {modes.map((m) => (
+        {automaticModes.map((m) => (
           <Fragment key={m.id}>
-            <option value={m.id}>
-              {["auto", "mixture"].includes(m.id) ? autoLabel(routing) : m.label} ({m.cost})
-            </option>
-            {["auto", "mixture"].includes(m.id) && routing?.intent_policies.slice(0, 3).map((policy, index) => <option key={index} disabled>인텐트 정책 · {policy.intent}: {policy.model_id}</option>)}
+            <option value={m.id}>{autoLabel(routing)} ({m.cost})</option>
+            {routing?.intent_policies.slice(0, 3).map((policy, index) => <option key={index} disabled>인텐트 정책 · {policy.intent}: {policy.model_id}</option>)}
           </Fragment>
         ))}
-        {orphan && <option value={orphan}>{orphan} (목록에 없음)</option>}
-        {grouped.map(([provider, list]) => (
-          <optgroup key={provider} label={PROVIDER_LABELS[provider] || provider}>
+        {mine.length > 0 && <optgroup label="내 목록">
+          {mine.map((m) => <option key={m.value} value={m.value}>{m.label} ({m.cost})</option>)}
+        </optgroup>}
+        {groups.map(([provider, list]) => (
+          <optgroup key={provider} label={chatModelProviderLabel(provider)}>
             {list.map((m) => (
-              <option key={m.id} value={m.id}>{m.label} ({m.cost})</option>
+              <option key={m.value} value={m.value}>{m.label} ({m.cost})</option>
             ))}
           </optgroup>
         ))}
+        {otherModes.map((mode) => <option key={mode.id} value={mode.id}>{mode.label} ({mode.cost})</option>)}
+        {orphan && <option value={value}>{value} (목록에 없음)</option>}
       </select>
       {status === "cached" && !compact && (
         <button
@@ -291,11 +240,11 @@ export function ChatModelSelector({ value, onChange, compact }: ChatModelSelecto
         <span
           className="text-xs px-1.5 py-0.5 rounded"
           style={{
-            background: selected?.isDeepResearch ? "rgba(139,92,246,0.15)" : "var(--bg-hover)",
-            color: selected?.isDeepResearch ? "#a78bfa" : "var(--text-secondary)",
+            background: isDeepResearch ? "rgba(139,92,246,0.15)" : "var(--bg-hover)",
+            color: isDeepResearch ? "#a78bfa" : "var(--text-secondary)",
           }}
         >
-          {selected?.cost}
+          {selected?.cost ?? selectedMode.cost}
         </span>
       )}
     </div>
@@ -311,15 +260,7 @@ interface Props {
 
 export default function ModelSelector({ value, onChange }: Props) {
   const routing = useAutoRouting();
-  const [prefs, setPrefs] = useState<ChatModelPreference[]>([]);
-  useEffect(() => {
-    let live = true;
-    void fetchChatPreferences().then((next) => { if (live) setPrefs(next); });
-    return () => { live = false; };
-  }, []);
-  const defaultModel = routing?.default_model;
-  const { options, groups, status, retry } = useRegistryGroups(false,
-    [value, ...(defaultModel ? [`${defaultModel.provider}:${defaultModel.model_id}`] : [])], prefs);
+  const { options, automatic, mine, groups, status, retry } = useRegistryGroups(false, value, routing?.default_model);
   if (status === "error" && options.length === 0) return <RegistryRecovery onRetry={() => void retry()} />;
   const selected = options.find((m) => m.value === value);
 
@@ -341,14 +282,22 @@ export default function ModelSelector({ value, onChange }: Props) {
       >
         <option value="mixture">{autoLabel(routing)} (자동)</option>
         {routing?.intent_policies.slice(0, 3).map((policy, index) => <option key={index} disabled>인텐트 정책 · {policy.intent}: {policy.model_id}</option>)}
-        {value && value !== "mixture" && !selected && <option value={value}>{value} (목록에 없음)</option>}
+        {automatic.filter((m) => m.value !== "mixture").map((m) => (
+          <option key={m.value} value={m.value}>{autoLabel(routing)} (자동)</option>
+        ))}
+        {mine.length > 0 && <optgroup label="내 목록">
+          {mine.map((m) => (
+            <option key={m.value} value={m.value}>{m.label} ({m.cost}{["무료", "변동"].includes(m.cost) ? "" : "/M"})</option>
+          ))}
+        </optgroup>}
         {groups.map(([provider, list]) => (
-          <optgroup key={provider} label={PROVIDER_LABELS[provider] || provider}>
+          <optgroup key={provider} label={chatModelProviderLabel(provider)}>
             {list.map((m) => (
               <option key={m.value} value={m.value}>{m.label} ({m.cost}{["무료", "변동"].includes(m.cost) ? "" : "/M"})</option>
             ))}
           </optgroup>
         ))}
+        {value && value !== "mixture" && !selected && <option value={value}>{value} (목록에 없음)</option>}
       </select>
       {selected && (
         <span className="text-xs whitespace-nowrap" style={{ color: "var(--text-secondary)" }}>
