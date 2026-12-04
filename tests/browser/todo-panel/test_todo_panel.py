@@ -70,6 +70,8 @@ def build_main():
     items[3]["created_at"] = "1970-01-01T00:00:00+00:00"            # epoch
     items[4]["created_at"] = "2026-10-22 09:30:00"                  # tz 없는 값
     items[5]["title"] = (LONG_TITLE + " ") * 2                       # 서버 최대 300자에 가까운 제목
+    items[18]["created_at"] = "2026-10-21T15:05:00+00:00"
+    items[18]["completed_at"] = "2026-10-23T01:30:00+00:00"
     return items
 
 
@@ -262,11 +264,11 @@ def scenario_desktop(browser):
     page.evaluate("document.querySelector('[data-testid=todo-scroll]').scrollTop = 0")
     first = page.locator("[data-testid=todo-row]").first
     created = first.locator("[data-testid=todo-created-at]").inner_text()
-    check("D12 created_at → KST (브라우저 TZ=LA 에서도)", created == "2026-10-22 00:05 KST", created)
+    check("D12 created_at → KST (브라우저 TZ=LA 에서도)", created == "등록 2026-10-22 00:05 KST", created)
     rows = page.locator("[data-testid=todo-row]")
     texts = [rows.nth(i).locator("[data-testid=todo-created-at]").inner_text() for i in range(5)]
     check("D13 잘못된/누락/epoch 은 등록일시 미확인", texts[1:4] == ["등록일시 미확인"] * 3, str(texts))
-    check("D14 tz 없는 값은 UTC 로 해석", texts[4] == "2026-10-22 18:30 KST", texts[4])
+    check("D14 tz 없는 값은 UTC 로 해석", texts[4] == "등록 2026-10-22 18:30 KST", texts[4])
     unknown_flags = [rows.nth(i).locator("[data-testid=todo-created-at]").get_attribute("data-known") for i in range(5)]
     check("D15 known 플래그", unknown_flags == ["1", "0", "0", "0", "1"], str(unknown_flags))
 
@@ -279,6 +281,10 @@ def scenario_desktop(browser):
     expanded_text = title.inner_text()
     still = page.evaluate("(el) => el.scrollHeight > el.clientHeight + 1", title.element_handle())
     check("D17 클릭하면 제목 전문 표시", expanded_text == full_expected and not still, f"len={len(expanded_text)}")
+    finished_date = page.locator("[data-todo-id='s-main-0019'] [data-testid=todo-created-at]")
+    finished_text = finished_date.inner_text()
+    registered_title = finished_date.get_attribute("title")
+    check("D18 완료일 표시와 등록일 title", finished_text == "완료 2026-10-23 10:30 KST" and registered_title == "등록 2026-10-22 00:05 KST", f"{finished_text} / {registered_title}")
     page.screenshot(path=str(EVIDENCE / "desktop-long-title-expanded.png"))
     ctx.close()
 

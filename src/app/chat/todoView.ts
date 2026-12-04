@@ -48,6 +48,7 @@ export function selectVisibleTodos(items: ChatTodoItem[], showAll: boolean): Cha
     .sort((a, b) => {
       const byRank = statusRank(a.status) - statusRank(b.status);
       if (byRank !== 0) return byRank;
+      if (a.status !== "pending" && a.status !== "in_progress") return compareFinishedTodos(a, b);
       return (a.sort_order ?? 0) - (b.sort_order ?? 0);
     });
 }
@@ -104,7 +105,30 @@ function todoRecency(item: ChatTodoItem, useCompleted: boolean): number | null {
   return null;
 }
 
-/** 상태별 목록: 최신순(내림차순), 시각 미상은 맨 뒤, 동률은 sort_order. */
+function compareFinishedTodos(a: ChatTodoItem, b: ChatTodoItem): number {
+  const ta = todoRecency(a, true);
+  const tb = todoRecency(b, true);
+  if (ta !== tb) {
+    if (ta === null) return 1;
+    if (tb === null) return -1;
+    return tb - ta;
+  }
+  return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
+}
+
+export function formatTodoRowDate(item: ChatTodoItem): { text: string; known: boolean; title?: string } {
+  const created = formatTodoCreatedAt(item.created_at);
+  const registration = created.known ? `등록 ${created.text}` : created.text;
+  if (item.status === "pending" || item.status === "in_progress") {
+    return { text: registration, known: created.known };
+  }
+  const finished = todoRecency(item, true);
+  if (finished === null) return { text: "완료일시 미확인", known: false, title: registration };
+  const formatted = formatTodoCreatedAt(new Date(finished).toISOString());
+  return { text: `${todoStatusLabel(item.status)} ${formatted.text}`, known: true, title: registration };
+}
+
+/** 상태별 목록: 최신순(내림차순), 시각 미상은 맨 뒤. */
 export function selectTodosByStatus(items: ChatTodoItem[], filter: TodoStatusFilter): ChatTodoItem[] {
   if (filter === "default") return selectVisibleTodos(items, false);
   const useCompleted = filter !== "active";
@@ -113,6 +137,7 @@ export function selectTodosByStatus(items: ChatTodoItem[], filter: TodoStatusFil
       ? item.status === "pending" || item.status === "in_progress"
       : item.status === filter)
     .sort((a, b) => {
+      if (useCompleted) return compareFinishedTodos(a, b);
       const ta = todoRecency(a, useCompleted);
       const tb = todoRecency(b, useCompleted);
       if (ta !== tb) {
@@ -129,7 +154,7 @@ export function toggleTodoStatusFilter(current: TodoStatusFilter, clicked: Exclu
 }
 
 export function todoStatusFilterLabel(filter: TodoStatusFilter): string {
-  return filter === "active" ? "진행 · 최신순" : filter === "completed" ? "완료 · 최신순" : filter === "failed" ? "실패 · 최신순" : "";
+  return filter === "active" ? "진행 · 최신순" : filter === "completed" ? "완료 · 완료일 최신순" : filter === "failed" ? "실패 · 완료일 최신순" : "";
 }
 
 /** 건수 버튼 클릭: 필터 토글 + 패널 펼침. */

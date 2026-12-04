@@ -2,7 +2,7 @@ import React, { memo, useLayoutEffect, useMemo, useReducer, useRef, useState } f
 import type { ChatTodoItem, ScreenSize } from "./types";
 import type { SessionTodos } from "./useSessionTodos";
 import {
-  TODO_PAGE_SIZE, applyTodoCountClick, applyTodoShowAllToggle, countTodos, formatTodoCreatedAt,
+  TODO_PAGE_SIZE, applyTodoCountClick, applyTodoShowAllToggle, countTodos, formatTodoRowDate,
   selectTodosByStatus, selectVisibleTodos, todoStatusFilterLabel, todoStatusLabel,
 } from "./todoView";
 import type { TodoPanelViewState } from "./todoView";
@@ -52,7 +52,7 @@ const TodoRow = memo(function TodoRow({ item, todos, isMobile, expanded, onToggl
   const isFailed = item.status === "failed";
   const isActive = item.status === "in_progress";
   const editing = todos.editingId === item.id;
-  const created = formatTodoCreatedAt(item.created_at);
+  const rowDate = formatTodoRowDate(item);
   const longTitle = item.title.length > (isMobile ? LONG_TITLE_CHARS.mobile : LONG_TITLE_CHARS.wide);
   const clamp: React.CSSProperties = expanded || !longTitle
     ? {}
@@ -137,10 +137,11 @@ const TodoRow = memo(function TodoRow({ item, todos, isMobile, expanded, onToggl
               </span>
               <span
                 data-testid="todo-created-at"
-                data-known={created.known ? "1" : "0"}
-                style={{ flex: "0 0 auto", fontSize: "10px", color: created.known ? "var(--ct-text2)" : "#f59e0b", whiteSpace: "nowrap" }}
+                data-known={rowDate.known ? "1" : "0"}
+                title={rowDate.title}
+                style={{ flex: "0 0 auto", fontSize: "10px", color: rowDate.known ? "var(--ct-text2)" : "#f59e0b", whiteSpace: "nowrap" }}
               >
-                {created.text}
+                {rowDate.text}
               </span>
             </div>
           )}
@@ -234,7 +235,7 @@ function TodoPanel({ todos, sessionId, screenSize }: { todos: SessionTodos; sess
       data-testid={`todo-count-${kind}`}
       aria-pressed={statusFilter === kind}
       onClick={() => dispatch({ type: "count", clicked: kind })}
-      title={`${label} TODO만 최신순으로 보기`}
+      title={`${label} TODO만 ${kind === "active" ? "최신순" : "완료일 최신순"}으로 보기`}
       style={{
         border: "none", cursor: "pointer", padding: isMobile ? "6px 8px" : "1px 5px", borderRadius: "4px",
         fontSize: "11px", minHeight: isMobile ? "32px" : undefined,
@@ -267,7 +268,7 @@ function TodoPanel({ todos, sessionId, screenSize }: { todos: SessionTodos; sess
               style={{ background: "none", border: "none", cursor: busy ? "default" : "pointer", fontSize: isMobile ? "20px" : "14px", lineHeight: 1, minHeight: isMobile ? "34px" : undefined, minWidth: isMobile ? "34px" : undefined, padding: isMobile ? "4px 10px" : "0 2px", color: "var(--ct-accent)", opacity: busy ? 0.6 : 1 }}
             >+</button>
           )}
-          <span data-testid="todo-counts" title="불러온 TODO 기준 집계 — 누르면 해당 상태만 최신순" style={{ fontSize: "11px", color: "var(--ct-text2)", whiteSpace: "nowrap", display: "inline-flex", alignItems: "center", gap: "4px" }}>
+          <span data-testid="todo-counts" title={statusFilter === "completed" || statusFilter === "failed" ? "불러온 TODO 기준 집계 — 완료일 최신순" : "불러온 TODO 기준 집계 — 누르면 해당 상태만 최신순"} style={{ fontSize: "11px", color: "var(--ct-text2)", whiteSpace: "nowrap", display: "inline-flex", alignItems: "center", gap: "4px" }}>
             {countButton("active", "진행", counts.active)}
             <span aria-hidden>·</span>
             {countButton("completed", "완료", counts.completed)}
