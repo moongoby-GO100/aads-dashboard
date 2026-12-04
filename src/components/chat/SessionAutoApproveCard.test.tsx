@@ -52,6 +52,7 @@ type Element = ReactElement<{
   dateTime?: string;
   onClick?: () => void;
   onChange?: (event: { target: { checked?: boolean; value?: string } }) => void;
+  ref?: (element: { indeterminate: boolean } | null) => void;
 }>;
 
 function elements(node: ReactNode): Element[] {
@@ -106,6 +107,8 @@ const on = {
   ...off, enabled: true, max_count: 50, remaining_count: 49, remaining_seconds: 27_000,
   created_at: "2026-12-04T03:30:00Z", expires_at: "2026-12-04T11:30:00Z",
 };
+const selectableKeys = [...defaultKeys, "runner_push_only", "doc_draft"];
+const selectableOff = { ...off, selectable_categories: selectableKeys.map((key, index) => ({ key, label: key, risk: index < 5 ? "high" : "medium" })), allowed_categories: [] as string[], allow_all: false };
 const flush = () => new Promise<void>(resolve => setImmediate(resolve));
 
 beforeEach(() => {
@@ -117,6 +120,48 @@ beforeEach(() => {
 afterEach(() => vi.unstubAllGlobals());
 
 describe("세션 자동승인 설정 카드", () => {
+  it("선택 가능한 7종은 기본 해제이며 전체 선택과 개별 해제를 저장한다", async () => {
+    request.mockResolvedValue(selectableOff);
+    confirm.mockReturnValue(true);
+    const card = mount();
+    card.click("자동승인");
+    await flush();
+    const checkbox = (label: string) => {
+      const item = card.render().find(element => element.type === "label" && content(element.props.children).includes(label))!;
+      return elements(item).find(element => element.type === "input")!;
+    };
+    expect(card.render().filter(item => item.type === "label" && content(item.props.children).includes("자동승인 허용")).map(item => elements(item).find(element => element.type === "input")!.props.checked)).toEqual(Array(7).fill(false));
+    checkbox("모든 항목 허용").props.onChange?.({ target: { checked: true } });
+    expect(checkbox("모든 항목 허용").props.checked).toBe(true);
+    expect(card.text()).toContain("주의");
+    card.click("켜기");
+    expect(JSON.parse(request.mock.calls[1][1]!.body as string)).toMatchObject({ allowed_opt_in: selectableKeys, allow_all: true, excluded_categories: [] });
+    await flush();
+    checkbox("모든 항목 허용").props.onChange?.({ target: { checked: true } });
+    checkbox("실서버 배포 자동승인 허용").props.onChange?.({ target: { checked: false } });
+    expect(checkbox("모든 항목 허용").props.checked).toBe(false);
+    const input = { indeterminate: false };
+    checkbox("모든 항목 허용").props.ref?.(input);
+    expect(input.indeterminate).toBe(true);
+    card.click("켜기");
+    expect(JSON.parse(request.mock.calls[3][1]!.body as string)).toMatchObject({ allowed_opt_in: selectableKeys.slice(1), allow_all: false, excluded_categories: ["production_deploy"] });
+    await flush();
+  });
+
+  it("위험 범주 확인을 취소하면 저장하지 않는다", async () => {
+    request.mockResolvedValue(selectableOff);
+    confirm.mockReturnValue(false);
+    const card = mount();
+    card.click("자동승인");
+    await flush();
+    const label = card.render().find(item => item.type === "label" && content(item.props.children).includes("DB 쓰기·마이그레이션 자동승인 허용"))!;
+    elements(label).find(item => item.type === "input")!.props.onChange?.({ target: { checked: true } });
+    card.click("켜기");
+    expect(confirm).toHaveBeenCalledWith(expect.stringContaining("DB 쓰기·마이그레이션"));
+    expect(confirm).toHaveBeenCalledWith(expect.stringContaining("분류 불가 작업과 위험도 high 카드는 계속 수동 승인"));
+    expect(request).toHaveBeenCalledTimes(1);
+  });
+
   it("잠긴 기본 제외 항목을 보여주며 정책이 없는 세션도 표시한다", async () => {
     const card = mount();
     card.click("자동승인");

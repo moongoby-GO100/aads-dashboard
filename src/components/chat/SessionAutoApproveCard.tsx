@@ -4,10 +4,10 @@ import { useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties
 import { chatApi, ChatApiError } from "@/app/chat/api";
 
 const DEFAULT_EXCLUSIONS = [
-  ["production_deploy", "운영 배포"],
+  ["production_deploy", "실서버 배포"],
   ["db_write", "DB 쓰기·마이그레이션"],
-  ["live_trading", "주문·자금"],
-  ["cost_over_5", "$5 초과"],
+  ["live_trading", "실매매"],
+  ["cost_over_5", "$5 초과 비용"],
   ["external_send", "외부 발송"],
 ] as const;
 const HOURS = [1, 8, 24] as const;
@@ -28,6 +28,7 @@ type Draft = {
   hours: (typeof HOURS)[number];
   maxCount: (typeof COUNTS)[number];
   excludeRead: boolean;
+  allowed: string[];
 };
 type Policy = {
   enabled: boolean;
@@ -37,6 +38,9 @@ type Policy = {
   remaining_count: number;
   remaining_seconds: number;
   excluded_categories: string[];
+  selectable_categories?: { key: string; label: string; risk: string }[];
+  allowed_categories?: string[];
+  allow_all?: boolean;
   recent_auto_approvals: {
     id: string;
     action_type: string;
@@ -47,8 +51,8 @@ type Policy = {
 type Method = "GET" | "PUT" | "DELETE";
 type Failure = { method: Method; message: string; retry: boolean };
 
-const READ_PRESET: Draft = { hours: 8, maxCount: 50, excludeRead: false };
-const INITIAL_DRAFT: Draft = { hours: 1, maxCount: 20, excludeRead: false };
+const READ_PRESET: Draft = { hours: 8, maxCount: 50, excludeRead: false, allowed: [] };
+const INITIAL_DRAFT: Draft = { hours: 1, maxCount: 20, excludeRead: false, allowed: [] };
 const TEMPLATE_HINT = "서버 지원 예정 — 지금 켜도 해당 카드는 자동승인되지 않습니다";
 const kst = new Intl.DateTimeFormat("ko-KR", {
   timeZone: "Asia/Seoul",
@@ -73,6 +77,7 @@ function draftFromPolicy(policy: Policy): Draft {
     hours: HOURS.find(hours => hours === duration) ?? INITIAL_DRAFT.hours,
     maxCount: COUNTS.find(count => count === policy.max_count) ?? INITIAL_DRAFT.maxCount,
     excludeRead: policy.excluded_categories.includes("read_only"),
+    allowed: policy.allowed_categories ?? [],
   };
 }
 
@@ -109,6 +114,19 @@ export default function SessionAutoApproveCard({ sessionId }: { sessionId: strin
 
   const seconds = Math.max(0, Math.ceil((clock.expires - clock.now) / 1000));
   const enabled = policy?.enabled === true && seconds > 0;
+  const selectable = policy?.selectable_categories;
+  const supportsSelection = Array.isArray(selectable) && Array.isArray(policy?.allowed_categories) && typeof policy?.allow_all === "boolean";
+  const categories = supportsSelection ? selectable.map(category => category.key) : [];
+  const allSelected = categories.length === 7 && categories.every(key => draft.allowed.includes(key));
+  const selectedCount = categories.filter(key => draft.allowed.includes(key)).length;
+  const highLabels = DEFAULT_EXCLUSIONS.filter(([key]) => draft.allowed.includes(key)).map(([, label]) => label);
+  function categoryLabel(key: string) {
+    const high = DEFAULT_EXCLUSIONS.find(([value]) => value === key);
+    if (high) return high[1];
+    if (key === "doc_draft") return "문서 초안 등록";
+    if (key === "runner_push_only") return "push까지만 하는 러너 제출";
+    return key;
+  }
   useEffect(() => {
     if (!open || !enabled) return;
     const timer = window.setInterval(() => setClock(prev => ({ ...prev, now: Date.now() })), 1000);
@@ -118,6 +136,9 @@ export default function SessionAutoApproveCard({ sessionId }: { sessionId: strin
   async function run(method: Method) {
     if (request.current || (method !== "GET" && permissionNotice)) return;
     if (method === "DELETE" && !window.confirm("이 세션의 자동승인을 즉시 해제할까요?")) return;
+    if (method === "PUT" && supportsSelection && highLabels.length > 0 && !window.confirm(
+      `다음 항목의 자동승인을 허용할까요?\n${highLabels.join(", ")}\n분류 불가 작업과 위험도 high 카드는 계속 수동 승인`,
+    )) return;
 
     const requestEpoch = ++epoch.current;
     const controller = new AbortController();
@@ -133,9 +154,10 @@ export default function SessionAutoApproveCard({ sessionId }: { sessionId: strin
           hours: draft.hours,
           max_count: draft.maxCount,
           excluded_categories: [
-            ...DEFAULT_EXCLUSIONS.map(([key]) => key),
+            ...DEFAULT_EXCLUSIONS.map(([key]) => key).filter(key => !supportsSelection || !draft.allowed.includes(key)),
             ...(draft.excludeRead ? ["read_only"] : []),
           ],
+          ...(supportsSelection ? { allowed_opt_in: draft.allowed.filter(key => categories.includes(key)), allow_all: allSelected } : {}),
         }) : undefined;
         await chatApi(path, { method, body, signal });
         if (epoch.current !== requestEpoch) return;
@@ -200,7 +222,7 @@ export default function SessionAutoApproveCard({ sessionId }: { sessionId: strin
           <span>{failure.message}</span>
           {failure.retry && <button type="button" style={control} onClick={() => void run(failure.method)}>다시 시도</button>}
         </div>}
-        <p>읽기 도구(파일·코드·DB 조회, 웹 검색) 승인 카드만 자동 승인됩니다. 러너 제출·배포·DB 쓰기·주문·외부 발송은 항상 대표님이 직접 누릅니다.</p>
+        <p>{supportsSelection ? "읽기 도구와 선택한 범주의 승인 카드를 자동 승인합니다. 분류 불가 작업과 위험도 high 카드는 계속 수동 승인됩니다." : "읽기 도구(파일·코드·DB 조회, 웹 검색) 승인 카드만 자동 승인됩니다. 러너 제출·배포·DB 쓰기·주문·외부 발송은 항상 대표님이 직접 누릅니다."}</p>
         <div style={row}>
           <label style={row}>시간
             <select style={control} disabled={!canEdit} value={draft.hours} onChange={event => {
@@ -219,11 +241,28 @@ export default function SessionAutoApproveCard({ sessionId }: { sessionId: strin
             </select>
           </label>
         </div>
+        {supportsSelection && <fieldset style={group}>
+          <legend>자동승인 허용 항목</legend>
+          <label style={checkLabel}>
+            <input type="checkbox" checked={allSelected} disabled={!canEdit} ref={element => {
+              if (element) element.indeterminate = selectedCount > 0 && !allSelected;
+            }} onChange={event => setDraft(prev => ({ ...prev, allowed: event.target.checked ? [...categories] : [] }))} />
+            모든 항목 허용
+          </label>
+          {categories.map(key => <label key={key} style={checkLabel}>
+            <input type="checkbox" checked={draft.allowed.includes(key)} disabled={!canEdit} onChange={event => {
+              const checked = event.target.checked;
+              setDraft(prev => ({ ...prev, allowed: checked ? [...prev.allowed.filter(value => value !== key), key] : prev.allowed.filter(value => value !== key) }));
+            }} />
+            {categoryLabel(key)} 자동승인 허용
+            {DEFAULT_EXCLUSIONS.some(([high]) => high === key) && draft.allowed.includes(key) && <span style={{ color: "var(--ct-warning)", border: "1px solid var(--ct-warning)", borderRadius: 5, padding: "1px 4px" }}>주의</span>}
+          </label>)}
+        </fieldset>}
         <fieldset style={group}>
           <legend>제외 항목</legend>
-          {DEFAULT_EXCLUSIONS.map(([key, label]) => <label key={key} style={checkLabel}>
+          {!supportsSelection && DEFAULT_EXCLUSIONS.map(([key, label]) => <label key={key} style={checkLabel}>
             <input type="checkbox" checked disabled />
-            {label} <span><span aria-hidden="true">🔒</span> 항상 수동</span>
+            {key === "production_deploy" ? "운영 배포" : key === "live_trading" ? "주문·자금" : key === "cost_over_5" ? "$5 초과" : label} <span><span aria-hidden="true">🔒</span> 항상 수동</span>
           </label>)}
           <label style={checkLabel}>
             <input type="checkbox" checked={draft.excludeRead} disabled={!canEdit} onChange={event => {
@@ -234,9 +273,9 @@ export default function SessionAutoApproveCard({ sessionId }: { sessionId: strin
         </fieldset>
         <div style={row}>
           <button type="button" style={control} disabled={!canEdit} onClick={() => setDraft(READ_PRESET)}>읽기 조사</button>
-          <button type="button" style={{ ...control, opacity: 0.65 }} aria-describedby={templateHintId} disabled>러너 재작업·push까지만</button>
+          {!supportsSelection && <><button type="button" style={{ ...control, opacity: 0.65 }} aria-describedby={templateHintId} disabled>러너 재작업·push까지만</button>
           <button type="button" style={{ ...control, opacity: 0.65 }} aria-describedby={templateHintId} disabled>문서 초안</button>
-          <p id={templateHintId}>{TEMPLATE_HINT}</p>
+          <p id={templateHintId}>{TEMPLATE_HINT}</p></>}
         </div>
         <div style={row}>
           <button type="button" style={control} disabled={!canEdit} onClick={() => void run("PUT")}>{enabled ? "갱신" : "켜기"}</button>
