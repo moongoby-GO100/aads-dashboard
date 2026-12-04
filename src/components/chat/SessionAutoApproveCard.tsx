@@ -52,6 +52,7 @@ type Policy = {
 };
 type Method = "GET" | "PUT" | "DELETE";
 type Failure = { method: Method; message: string; retry: boolean };
+type WorkPatrol = { enabled: boolean; global_enabled: boolean; last_patrol_at: string | null };
 
 const READ_PRESET: Draft = { hours: 8, maxCount: 50, excludeRead: false, allowed: [] };
 const INITIAL_DRAFT: Draft = { hours: 1, maxCount: 20, excludeRead: false, allowed: [] };
@@ -100,6 +101,7 @@ export default function SessionAutoApproveCard({ sessionId }: { sessionId: strin
   const dialog = useRef<HTMLDialogElement>(null);
   const epoch = useRef(0);
   const request = useRef<AbortController | null>(null);
+  const patrolRequest = useRef<AbortController | null>(null);
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const [permissionNotice, setPermissionNotice] = useState<string | null>(null);
@@ -107,13 +109,45 @@ export default function SessionAutoApproveCard({ sessionId }: { sessionId: strin
   const [policy, setPolicy] = useState<Policy | null>(null);
   const [draft, setDraft] = useState(INITIAL_DRAFT);
   const [clock, setClock] = useState({ now: 0, expires: 0 });
+  const [patrol, setPatrol] = useState<WorkPatrol | null>(null);
+  const [patrolBusy, setPatrolBusy] = useState(false);
+  const [patrolError, setPatrolError] = useState<string | null>(null);
   const path = `/chat/sessions/${encodeURIComponent(sessionId)}/auto-approve-policy`;
+  const patrolPath = `/chat/sessions/${encodeURIComponent(sessionId)}/work-patrol`;
 
   useLayoutEffect(() => () => {
     epoch.current += 1;
     request.current?.abort();
     request.current = null;
+    patrolRequest.current?.abort();
+    patrolRequest.current = null;
   }, []);
+
+  async function runPatrol(nextEnabled?: boolean) {
+    if (patrolRequest.current || (nextEnabled !== undefined && !patrol)) return;
+    const controller = new AbortController();
+    patrolRequest.current = controller;
+    const previous = patrol;
+    setPatrolBusy(true);
+    setPatrolError(null);
+    if (nextEnabled !== undefined && previous) setPatrol({ ...previous, enabled: nextEnabled });
+    try {
+      const next = await chatApi<WorkPatrol>(patrolPath, nextEnabled === undefined
+        ? { cache: "no-store", signal: controller.signal }
+        : { method: "PUT", body: JSON.stringify({ enabled: nextEnabled }), signal: controller.signal });
+      if (!controller.signal.aborted) setPatrol(next);
+    } catch {
+      if (!controller.signal.aborted) {
+        if (previous) setPatrol(previous);
+        setPatrolError(nextEnabled === undefined ? "순찰 상태를 불러오지 못했습니다." : "순찰 설정을 저장하지 못했습니다.");
+      }
+    } finally {
+      if (patrolRequest.current === controller) {
+        patrolRequest.current = null;
+        setPatrolBusy(false);
+      }
+    }
+  }
 
   const seconds = Math.max(0, Math.ceil((clock.expires - clock.now) / 1000));
   const enabled = policy?.enabled === true && (policy.unlimited_time === true || seconds > 0);
@@ -201,6 +235,7 @@ export default function SessionAutoApproveCard({ sessionId }: { sessionId: strin
       dialog.current?.showModal();
       setOpen(true);
       void run("GET");
+      void runPatrol();
     }}>자동승인</button>
     <dialog ref={dialog} aria-labelledby={headingId} onClose={() => setOpen(false)} style={{
       position: "fixed", inset: 0, margin: "auto", boxSizing: "border-box",
@@ -213,6 +248,17 @@ export default function SessionAutoApproveCard({ sessionId }: { sessionId: strin
           <h2 id={headingId} style={{ margin: 0, fontSize: 18, fontWeight: 700 }}>자동승인</h2>
           <button type="button" style={control} onClick={() => dialog.current?.close()}>닫기</button>
         </div>
+        <section aria-label="스스로 일 찾아서 진행">
+          <label style={checkLabel}>
+            <input type="checkbox" role="switch" checked={patrol?.enabled ?? false} disabled={!patrol || patrolBusy}
+              onChange={event => void runPatrol(event.target.checked)} />
+            <strong>스스로 일 찾아서 진행</strong>
+          </label>
+          <p>켜면 15분마다 이 세션의 멈춘 일(밀린 승인·러너·TODO)을 찾아 이어서 처리하도록 깨웁니다. 배포·승인은 하지 않습니다.</p>
+          {patrol?.global_enabled === false && <p>전체 감지기가 꺼져 있어 지금은 동작하지 않습니다</p>}
+          {patrol?.last_patrol_at && Number.isFinite(Date.parse(patrol.last_patrol_at)) && <p>마지막 순찰 <time dateTime={patrol.last_patrol_at}>{new Intl.DateTimeFormat("en-US", { timeZone: "Asia/Seoul", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).format(new Date(patrol.last_patrol_at)).replace(",", "")} KST</time></p>}
+          {patrolError && <div role="alert">{patrolError}{!patrol && <button type="button" style={control} disabled={patrolBusy} onClick={() => void runPatrol()}>순찰 다시 시도</button>}</div>}
+        </section>
         {policy && <div role="status">
           <strong>{enabled ? "켜짐" : "꺼짐"}</strong>
           <div style={row}>

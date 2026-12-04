@@ -1,6 +1,6 @@
 import type { ReactElement, ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { ChatApiError, chatApi } from "@/app/chat/api";
+import { ChatApiError } from "@/app/chat/api";
 import SessionAutoApproveCard from "./SessionAutoApproveCard";
 
 type HookScope = {
@@ -9,6 +9,7 @@ type HookScope = {
   cleanups: (() => void)[];
 };
 const hooks = vi.hoisted(() => ({ current: null as HookScope | null }));
+const requests = vi.hoisted(() => ({ policy: vi.fn(), patrol: vi.fn() }));
 
 vi.mock("react", async importOriginal => ({
   ...await importOriginal<typeof import("react")>(),
@@ -41,7 +42,8 @@ vi.mock("react", async importOriginal => ({
 
 vi.mock("@/app/chat/api", async importOriginal => ({
   ...await importOriginal<typeof import("@/app/chat/api")>(),
-  chatApi: vi.fn(),
+  chatApi: (path: string, options?: RequestInit) => path.endsWith("/work-patrol")
+    ? requests.patrol(path, options) : requests.policy(path, options),
 }));
 
 type Element = ReactElement<{
@@ -96,7 +98,8 @@ function deferred<T>() {
   return { promise, resolve };
 }
 
-const request = vi.mocked(chatApi);
+const request = requests.policy;
+const patrolRequest = requests.patrol;
 const confirm = vi.fn();
 const policyPath = "/chat/sessions/session-1/auto-approve-policy";
 const defaultKeys = ["production_deploy", "db_write", "live_trading", "cost_over_5", "external_send"];
@@ -114,6 +117,7 @@ const flush = () => new Promise<void>(resolve => setImmediate(resolve));
 
 beforeEach(() => {
   request.mockReset().mockResolvedValue(off);
+  patrolRequest.mockReset().mockResolvedValue({ enabled: true, global_enabled: true, last_patrol_at: null });
   confirm.mockReset();
   vi.stubGlobal("window", { confirm });
 });
@@ -121,6 +125,36 @@ beforeEach(() => {
 afterEach(() => vi.unstubAllGlobals());
 
 describe("세션 자동승인 설정 카드", () => {
+  it("정책이 꺼져 있어도 순찰 초기 상태와 KST 시각을 표시하고 즉시 끈다", async () => {
+    patrolRequest.mockResolvedValueOnce({ enabled: true, global_enabled: false, last_patrol_at: "2026-12-04T15:05:00Z" })
+      .mockResolvedValueOnce({ enabled: false, global_enabled: false, last_patrol_at: "2026-12-04T15:05:00Z" });
+    const card = mount();
+    card.click("자동승인");
+    await flush();
+    const toggle = () => card.render().find(item => item.props.role === "switch")!;
+    expect(toggle().props).toMatchObject({ checked: true, disabled: false });
+    expect(card.text()).toContain("전체 감지기가 꺼져 있어 지금은 동작하지 않습니다");
+    expect(card.text()).toContain("마지막 순찰 12/05 00:05 KST");
+    toggle().props.onChange?.({ target: { checked: false } });
+    expect(toggle().props).toMatchObject({ checked: false, disabled: true });
+    expect(patrolRequest).toHaveBeenCalledTimes(2);
+    expect(patrolRequest).toHaveBeenLastCalledWith("/chat/sessions/session-1/work-patrol", expect.objectContaining({ method: "PUT", body: JSON.stringify({ enabled: false }) }));
+    await flush();
+    expect(toggle().props).toMatchObject({ checked: false, disabled: false });
+  });
+
+  it("순찰 저장 실패 시 기존 값으로 되돌리고 오류를 표시한다", async () => {
+    patrolRequest.mockResolvedValueOnce({ enabled: true, global_enabled: true, last_patrol_at: null })
+      .mockRejectedValueOnce(new Error("network"));
+    const card = mount();
+    card.click("자동승인");
+    await flush();
+    const toggle = () => card.render().find(item => item.props.role === "switch")!;
+    toggle().props.onChange?.({ target: { checked: false } });
+    await flush();
+    expect(toggle().props.checked).toBe(true);
+    expect(card.text()).toContain("순찰 설정을 저장하지 못했습니다.");
+  });
   it("무기한 시간을 확인하면 hours를 null로 저장한다", async () => {
     confirm.mockReturnValue(true);
     const card = mount();
