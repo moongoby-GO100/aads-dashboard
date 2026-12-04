@@ -1,0 +1,320 @@
+import type { ReactElement, ReactNode } from "react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { ChatApiError, chatApi } from "@/app/chat/api";
+import SessionAutoApproveCard from "./SessionAutoApproveCard";
+
+type HookScope = {
+  slots: unknown[];
+  position: number;
+  cleanups: (() => void)[];
+};
+const hooks = vi.hoisted(() => ({ current: null as HookScope | null }));
+
+vi.mock("react", async importOriginal => ({
+  ...await importOriginal<typeof import("react")>(),
+  useId: () => "test-id",
+  useRef: <T,>(initial: T) => {
+    const scope = hooks.current!;
+    const index = scope.position++;
+    return scope.slots[index] ??= { current: initial };
+  },
+  useState: <T,>(initial: T) => {
+    const scope = hooks.current!;
+    const index = scope.position++;
+    if (!(index in scope.slots)) scope.slots[index] = initial;
+    return [scope.slots[index], (update: T | ((previous: T) => T)) => {
+      scope.slots[index] = typeof update === "function"
+        ? (update as (previous: T) => T)(scope.slots[index] as T)
+        : update;
+    }];
+  },
+  useLayoutEffect: (effect: () => () => void) => {
+    const scope = hooks.current!;
+    const index = scope.position++;
+    if (!(index in scope.slots)) {
+      scope.slots[index] = true;
+      scope.cleanups.push(effect());
+    }
+  },
+  useEffect: () => {},
+}));
+
+vi.mock("@/app/chat/api", async importOriginal => ({
+  ...await importOriginal<typeof import("@/app/chat/api")>(),
+  chatApi: vi.fn(),
+}));
+
+type Element = ReactElement<{
+  children?: ReactNode;
+  role?: string;
+  disabled?: boolean;
+  checked?: boolean;
+  dateTime?: string;
+  onClick?: () => void;
+  onChange?: (event: { target: { checked?: boolean; value?: string } }) => void;
+}>;
+
+function elements(node: ReactNode): Element[] {
+  if (Array.isArray(node)) return node.flatMap(elements);
+  if (!node || typeof node !== "object" || !("props" in node)) return [];
+  const element = node as Element;
+  return [element, ...elements(element.props.children)];
+}
+
+function content(node: ReactNode): string {
+  if (Array.isArray(node)) return node.map(content).join("");
+  if (node && typeof node === "object" && "props" in node) return content((node as Element).props.children);
+  return typeof node === "string" || typeof node === "number" ? String(node) : "";
+}
+
+function mount(sessionId = "session-1") {
+  // Each session is mounted with its own React key in ChatPage.
+  const scope: HookScope = { slots: [], position: 0, cleanups: [] };
+  function render() {
+    hooks.current = scope;
+    scope.position = 0;
+    return elements(SessionAutoApproveCard({ sessionId }));
+  }
+  const button = (name: string) => render().find(item => item.type === "button" && content(item.props.children) === name)!;
+  return {
+    render,
+    button,
+    click(name: string) {
+      const { disabled, onClick } = button(name).props;
+      if (!disabled) onClick?.();
+    },
+    text() { return content(render()[0]); },
+    unmount() { scope.cleanups.forEach(cleanup => cleanup()); },
+  };
+}
+
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>(done => { resolve = done; });
+  return { promise, resolve };
+}
+
+const request = vi.mocked(chatApi);
+const confirm = vi.fn();
+const policyPath = "/chat/sessions/session-1/auto-approve-policy";
+const defaultKeys = ["production_deploy", "db_write", "live_trading", "cost_over_5", "external_send"];
+const off = {
+  enabled: false, remaining_count: 0, remaining_seconds: 0,
+  excluded_categories: defaultKeys, recent_auto_approvals: [],
+};
+const on = {
+  ...off, enabled: true, max_count: 50, remaining_count: 49, remaining_seconds: 27_000,
+  created_at: "2026-12-04T03:30:00Z", expires_at: "2026-12-04T11:30:00Z",
+};
+const flush = () => new Promise<void>(resolve => setImmediate(resolve));
+
+beforeEach(() => {
+  request.mockReset().mockResolvedValue(off);
+  confirm.mockReset();
+  vi.stubGlobal("window", { confirm });
+});
+
+afterEach(() => vi.unstubAllGlobals());
+
+describe("세션 자동승인 설정 카드", () => {
+  it("잠긴 기본 제외 항목을 보여주며 정책이 없는 세션도 표시한다", async () => {
+    const card = mount();
+    card.click("자동승인");
+    await flush();
+    expect(card.text()).toContain("꺼짐");
+    expect(card.text()).toContain("남은 시간 00:00");
+    expect(card.text()).toContain("남은 횟수 0/—");
+    const locks = card.render().filter(item => item.type === "label" && content(item.props.children).includes("항상 수동"));
+    expect(locks.map(item => content(item.props.children))).toEqual([
+      "운영 배포 🔒 항상 수동", "DB 쓰기·마이그레이션 🔒 항상 수동", "주문·자금 🔒 항상 수동",
+      "$5 초과 🔒 항상 수동", "외부 발송 🔒 항상 수동",
+    ]);
+    for (const label of locks) expect(elements(label).find(item => item.type === "input")!.props).toMatchObject({ checked: true, disabled: true });
+    for (const key of defaultKeys) expect(card.text()).not.toContain(key);
+  });
+
+  it("읽기 조사 선택 후 켜기를 누르면 8시간·50건·기본 제외만 보낸다", async () => {
+    const save = deferred<typeof on>();
+    request.mockResolvedValueOnce({ ...off, excluded_categories: [...defaultKeys, "read_only"] })
+      .mockReturnValueOnce(save.promise).mockResolvedValueOnce(on);
+    const card = mount();
+    card.click("자동승인");
+    await flush();
+    card.click("읽기 조사");
+    expect(request).toHaveBeenCalledTimes(1);
+    card.click("켜기");
+    expect(request).toHaveBeenLastCalledWith(policyPath, expect.objectContaining({ method: "PUT" }));
+    expect(JSON.parse(request.mock.calls[1][1]!.body as string)).toEqual({
+      enabled: true, hours: 8, max_count: 50, excluded_categories: defaultKeys,
+    });
+    expect(card.text()).toContain("꺼짐");
+    expect(request).toHaveBeenCalledTimes(2);
+    save.resolve(on);
+    await flush();
+    expect(request).toHaveBeenNthCalledWith(3, policyPath, expect.objectContaining({ cache: "no-store" }));
+    expect(card.text()).toContain("켜짐");
+    expect(card.text()).toContain("남은 횟수 49/50");
+  });
+
+  it("읽기 도구만 추가로 제외할 수 있다", async () => {
+    const card = mount();
+    card.click("자동승인");
+    await flush();
+    const label = card.render().find(item => item.type === "label" && content(item.props.children) === "읽기 도구")!;
+    elements(label).find(item => item.type === "input")!.props.onChange?.({ target: { checked: true } });
+    card.click("켜기");
+    expect(JSON.parse(request.mock.calls[1][1]!.body as string).excluded_categories).toEqual([...defaultKeys, "read_only"]);
+    await flush();
+  });
+
+  it("서버 미지원 템플릿 2종은 비활성이며 요청을 보내지 않는다", async () => {
+    const card = mount();
+    card.click("자동승인");
+    await flush();
+    for (const name of ["러너 재작업·push까지만", "문서 초안"]) {
+      expect(card.button(name).props.disabled).toBe(true);
+      card.click(name);
+    }
+    expect(request).toHaveBeenCalledTimes(1);
+    expect(card.text()).toContain("서버 지원 예정 — 지금 켜도 해당 카드는 자동승인되지 않습니다");
+  });
+
+  it("PUT 403 안내를 표시하고 카드를 읽기 전용으로 전환한다", async () => {
+    request.mockResolvedValueOnce(on).mockRejectedValueOnce(new ChatApiError(403, "Human CEO authentication required"));
+    const card = mount();
+    card.click("자동승인");
+    await flush();
+    card.click("갱신");
+    await flush();
+    expect(card.render().find(item => item.props.role === "alert")?.props.children).toBeDefined();
+    expect(card.text()).toContain("대표님 계정으로 로그인해야 켤 수 있습니다");
+    expect(card.text()).toContain("켜짐");
+    for (const name of ["갱신", "즉시 해제", "읽기 조사"]) expect(card.button(name).props.disabled).toBe(true);
+    expect(request).toHaveBeenCalledTimes(2);
+    request.mockResolvedValueOnce(on);
+    card.click("자동승인");
+    await flush();
+    expect(card.text()).toContain("대표님 계정으로 로그인해야 켤 수 있습니다");
+    expect(card.button("갱신").props.disabled).toBe(true);
+  });
+
+  it("확인을 취소하면 유지하고, 확인하면 DELETE 성공 뒤 GET을 호출한다", async () => {
+    request.mockResolvedValueOnce(on).mockResolvedValueOnce(undefined);
+    confirm.mockReturnValueOnce(false).mockReturnValueOnce(true);
+    const card = mount();
+    card.click("자동승인");
+    await flush();
+    card.click("즉시 해제");
+    expect(request).toHaveBeenCalledTimes(1);
+    card.click("즉시 해제");
+    expect(confirm).toHaveBeenCalledTimes(2);
+    expect(request).toHaveBeenLastCalledWith(policyPath, expect.objectContaining({ method: "DELETE" }));
+    await flush();
+    expect(request).toHaveBeenNthCalledWith(3, policyPath, expect.objectContaining({ cache: "no-store" }));
+    expect(card.text()).toContain("꺼짐");
+  });
+
+  it("세션 A → B → A 전환에서 처음 A의 늦은 조회를 버린다", async () => {
+    const old = deferred<typeof on>();
+    request.mockReturnValueOnce(old.promise);
+    const first = mount("A");
+    first.click("자동승인");
+    const oldSignal = request.mock.calls[0][1]?.signal;
+    first.unmount();
+    const second = mount("B");
+    second.click("자동승인");
+    await flush();
+    expect(request).toHaveBeenLastCalledWith("/chat/sessions/B/auto-approve-policy", expect.anything());
+    second.unmount();
+    const current = mount("A");
+    current.click("자동승인");
+    await flush();
+    old.resolve(on);
+    await flush();
+    expect(oldSignal?.aborted).toBe(true);
+    expect(current.text()).toContain("꺼짐");
+    expect(first.text()).not.toContain("켜짐");
+    expect(request).toHaveBeenCalledTimes(3);
+  });
+
+  it("이전 세션의 늦은 PUT 성공은 후속 GET을 시작하지 않는다", async () => {
+    const save = deferred<typeof on>();
+    request.mockResolvedValueOnce(off).mockReturnValueOnce(save.promise);
+    const first = mount("A");
+    first.click("자동승인");
+    await flush();
+    first.click("켜기");
+    first.unmount();
+    const second = mount("B");
+    second.click("자동승인");
+    save.resolve(on);
+    await flush();
+    expect(request).toHaveBeenCalledTimes(3);
+    expect(second.text()).toContain("꺼짐");
+  });
+
+  it("만료와 최근 자동승인 시각을 KST로 표기하며 이력은 10건까지 보여준다", async () => {
+    request.mockResolvedValueOnce({
+      ...on,
+      recent_auto_approvals: Array.from({ length: 11 }, (_, i) => ({
+        id: String(i), action_type: "search_code", action_summary: `요약 ${i}`,
+        decided_at: "2026-12-04T15:05:00Z",
+      })),
+    });
+    const card = mount();
+    card.click("자동승인");
+    await flush();
+    const times = card.render().filter(item => item.type === "time");
+    expect(times).toHaveLength(11);
+    expect(content(times[0])).toMatch(/12\. 04\..*20:30 KST/);
+    expect(content(times[1])).toMatch(/12\. 05\..*00:05 KST/);
+    expect(card.text()).toContain("남은 시간 07:30");
+    expect(card.text()).toContain("코드 검색요약 9");
+    expect(card.text()).not.toContain("요약 10");
+  });
+
+  it("조회 5xx 오류를 재시도할 수 있다", async () => {
+    request.mockRejectedValueOnce(new ChatApiError(503, "unavailable"));
+    const card = mount();
+    card.click("자동승인");
+    await flush();
+    expect(card.text()).toContain("자동승인 상태를 불러오지 못했습니다.");
+    expect(card.button("켜기").props.disabled).toBe(true);
+    card.click("다시 시도");
+    await flush();
+    expect(card.text()).toContain("꺼짐");
+  });
+
+  it("저장 네트워크 오류 뒤 GET을 건너뛰고 사용자가 다시 시도할 수 있다", async () => {
+    request.mockResolvedValueOnce(off).mockRejectedValueOnce(new TypeError("Network error"))
+      .mockResolvedValueOnce(on).mockResolvedValueOnce(on);
+    const card = mount();
+    card.click("자동승인");
+    await flush();
+    card.click("켜기");
+    await flush();
+    expect(request).toHaveBeenCalledTimes(2);
+    expect(card.text()).toContain("꺼짐");
+    card.click("다시 시도");
+    await flush();
+    expect(request).toHaveBeenNthCalledWith(3, policyPath, expect.objectContaining({ method: "PUT" }));
+    expect(request).toHaveBeenCalledTimes(4);
+    expect(card.text()).toContain("켜짐");
+  });
+
+  it("PUT 성공 뒤 조회만 실패한 경우 PUT을 반복하지 않는다", async () => {
+    request.mockResolvedValueOnce(off).mockResolvedValueOnce(on)
+      .mockRejectedValueOnce(new ChatApiError(500, "unavailable")).mockResolvedValueOnce(on);
+    const card = mount();
+    card.click("자동승인");
+    await flush();
+    card.click("켜기");
+    await flush();
+    expect(card.text()).toContain("꺼짐");
+    expect(card.button("켜기").props.disabled).toBe(true);
+    card.click("다시 시도");
+    await flush();
+    expect(request).toHaveBeenNthCalledWith(4, policyPath, expect.objectContaining({ cache: "no-store" }));
+    expect(card.text()).toContain("켜짐");
+  });
+});

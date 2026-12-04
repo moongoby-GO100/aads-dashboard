@@ -1,0 +1,261 @@
+"use client";
+
+import { useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties } from "react";
+import { chatApi, ChatApiError } from "@/app/chat/api";
+
+const DEFAULT_EXCLUSIONS = [
+  ["production_deploy", "운영 배포"],
+  ["db_write", "DB 쓰기·마이그레이션"],
+  ["live_trading", "주문·자금"],
+  ["cost_over_5", "$5 초과"],
+  ["external_send", "외부 발송"],
+] as const;
+const HOURS = [1, 8, 24] as const;
+const COUNTS = [20, 50, 100] as const;
+const TOOL_NAMES: Record<string, string> = {
+  read_file: "파일 읽기",
+  read_remote_file: "원격 파일 읽기",
+  search_code: "코드 검색",
+  list_remote_dir: "원격 디렉터리 조회",
+  git_remote_status: "Git 상태 조회",
+  web_search: "웹 검색",
+  query_database: "DB 조회",
+  query_db: "DB 조회",
+  next_step: "다음 단계",
+};
+
+type Draft = {
+  hours: (typeof HOURS)[number];
+  maxCount: (typeof COUNTS)[number];
+  excludeRead: boolean;
+};
+type Policy = {
+  enabled: boolean;
+  expires_at?: string | null;
+  created_at?: string | null;
+  max_count?: number | null;
+  remaining_count: number;
+  remaining_seconds: number;
+  excluded_categories: string[];
+  recent_auto_approvals: {
+    id: string;
+    action_type: string;
+    action_summary: string | null;
+    decided_at: string | null;
+  }[];
+};
+type Method = "GET" | "PUT" | "DELETE";
+type Failure = { method: Method; message: string; retry: boolean };
+
+const READ_PRESET: Draft = { hours: 8, maxCount: 50, excludeRead: false };
+const INITIAL_DRAFT: Draft = { hours: 1, maxCount: 20, excludeRead: false };
+const TEMPLATE_HINT = "서버 지원 예정 — 지금 켜도 해당 카드는 자동승인되지 않습니다";
+const kst = new Intl.DateTimeFormat("ko-KR", {
+  timeZone: "Asia/Seoul",
+  year: "numeric", month: "2-digit", day: "2-digit",
+  hour: "2-digit", minute: "2-digit", hourCycle: "h23",
+});
+
+function formatKst(value?: string | null) {
+  const timestamp = value ? Date.parse(value) : NaN;
+  return Number.isFinite(timestamp) ? `${kst.format(timestamp)} KST` : "—";
+}
+
+function formatRemaining(seconds: number) {
+  const minutes = Math.ceil(seconds / 60);
+  return [Math.floor(minutes / 60), minutes % 60].map(value => String(value).padStart(2, "0")).join(":");
+}
+
+function draftFromPolicy(policy: Policy): Draft {
+  // The API returns the policy timestamps and does not store a separate hours field.
+  const duration = (Date.parse(policy.expires_at ?? "") - Date.parse(policy.created_at ?? "")) / 3_600_000;
+  return {
+    hours: HOURS.find(hours => hours === duration) ?? INITIAL_DRAFT.hours,
+    maxCount: COUNTS.find(count => count === policy.max_count) ?? INITIAL_DRAFT.maxCount,
+    excludeRead: policy.excluded_categories.includes("read_only"),
+  };
+}
+
+const control: CSSProperties = {
+  minHeight: 44, minWidth: 44, padding: "6px 10px", borderRadius: 6,
+  border: "1px solid var(--ct-border)", background: "var(--ct-hover)", color: "var(--ct-text)",
+  font: "inherit", whiteSpace: "normal", maxWidth: "100%",
+};
+const row: CSSProperties = { display: "flex", flexWrap: "wrap", gap: 8, alignItems: "center" };
+const checkLabel: CSSProperties = { ...row, minHeight: 44 };
+const group: CSSProperties = { margin: 0, padding: 0, border: 0, minWidth: 0 };
+const summary: CSSProperties = { display: "block", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" };
+
+export default function SessionAutoApproveCard({ sessionId }: { sessionId: string }) {
+  const headingId = useId();
+  const templateHintId = useId();
+  const dialog = useRef<HTMLDialogElement>(null);
+  const epoch = useRef(0);
+  const request = useRef<AbortController | null>(null);
+  const [open, setOpen] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [permissionNotice, setPermissionNotice] = useState<string | null>(null);
+  const [failure, setFailure] = useState<Failure | null>(null);
+  const [policy, setPolicy] = useState<Policy | null>(null);
+  const [draft, setDraft] = useState(INITIAL_DRAFT);
+  const [clock, setClock] = useState({ now: 0, expires: 0 });
+  const path = `/chat/sessions/${encodeURIComponent(sessionId)}/auto-approve-policy`;
+
+  useLayoutEffect(() => () => {
+    epoch.current += 1;
+    request.current?.abort();
+    request.current = null;
+  }, []);
+
+  const seconds = Math.max(0, Math.ceil((clock.expires - clock.now) / 1000));
+  const enabled = policy?.enabled === true && seconds > 0;
+  useEffect(() => {
+    if (!open || !enabled) return;
+    const timer = window.setInterval(() => setClock(prev => ({ ...prev, now: Date.now() })), 1000);
+    return () => window.clearInterval(timer);
+  }, [open, enabled]);
+
+  async function run(method: Method) {
+    if (request.current || (method !== "GET" && permissionNotice)) return;
+    if (method === "DELETE" && !window.confirm("이 세션의 자동승인을 즉시 해제할까요?")) return;
+
+    const requestEpoch = ++epoch.current;
+    const controller = new AbortController();
+    request.current = controller;
+    const { signal } = controller;
+    setBusy(true);
+    setFailure(null);
+    let attempted = method;
+    try {
+      if (method !== "GET") {
+        const body = method === "PUT" ? JSON.stringify({
+          enabled: true,
+          hours: draft.hours,
+          max_count: draft.maxCount,
+          excluded_categories: [
+            ...DEFAULT_EXCLUSIONS.map(([key]) => key),
+            ...(draft.excludeRead ? ["read_only"] : []),
+          ],
+        }) : undefined;
+        await chatApi(path, { method, body, signal });
+        if (epoch.current !== requestEpoch) return;
+      }
+      attempted = "GET";
+      const next = await chatApi<Policy>(path, { cache: "no-store", signal });
+      if (epoch.current !== requestEpoch) return;
+      const now = Date.now();
+      setPolicy(next);
+      setDraft(draftFromPolicy(next));
+      setClock({ now, expires: now + next.remaining_seconds * 1000 });
+    } catch (error) {
+      if (epoch.current !== requestEpoch) return;
+      const status = error instanceof ChatApiError ? error.status : undefined;
+      if (status === 403 && attempted !== "GET") {
+        setPermissionNotice(attempted === "PUT"
+          ? "대표님 계정으로 로그인해야 켤 수 있습니다"
+          : "이 세션의 자동승인을 해제할 권한이 없습니다.");
+        return;
+      }
+      const message = attempted === "PUT"
+        ? "자동승인 설정을 저장하지 못했습니다."
+        : attempted === "DELETE" ? "자동승인을 해제하지 못했습니다." : "자동승인 상태를 불러오지 못했습니다.";
+      setFailure({ method: attempted, message, retry: status === undefined || status >= 500 });
+    } finally {
+      if (epoch.current === requestEpoch) {
+        request.current = null;
+        setBusy(false);
+      }
+    }
+  }
+
+  const canEdit = !!policy && !busy && !permissionNotice && failure?.method !== "GET";
+  return <>
+    <button type="button" aria-haspopup="dialog" style={control} onClick={() => {
+      dialog.current?.showModal();
+      setOpen(true);
+      void run("GET");
+    }}>자동승인</button>
+    <dialog ref={dialog} aria-labelledby={headingId} onClose={() => setOpen(false)} style={{
+      position: "fixed", inset: 0, margin: "auto", boxSizing: "border-box",
+      width: "min(520px, calc(100% - 24px))", maxHeight: "calc(100dvh - 24px)", overflow: "auto",
+      borderRadius: 12, border: "1px solid var(--ct-border)", padding: 16,
+      background: "var(--ct-card)", color: "var(--ct-text)", overflowWrap: "anywhere",
+    }}>
+      <section aria-labelledby={headingId} style={{ display: "grid", gap: 12, fontSize: 14 }}>
+        <div style={{ ...row, justifyContent: "space-between" }}>
+          <h2 id={headingId} style={{ margin: 0, fontSize: 18, fontWeight: 700 }}>자동승인</h2>
+          <button type="button" style={control} onClick={() => dialog.current?.close()}>닫기</button>
+        </div>
+        {policy && <div role="status">
+          <strong>{enabled ? "켜짐" : "꺼짐"}</strong>
+          <div style={row}>
+            <span>남은 시간 {formatRemaining(enabled ? seconds : 0)}</span>
+            <span>남은 횟수 {policy.remaining_count}/{policy.max_count ?? "—"}</span>
+            <span>만료 시각 <time dateTime={policy.expires_at ?? undefined}>{formatKst(policy.expires_at)}</time></span>
+          </div>
+        </div>}
+        {busy && <p role="status">자동승인 상태를 확인 중입니다.</p>}
+        {permissionNotice && <p role="alert">{permissionNotice}</p>}
+        {failure && <div role="alert" style={row}>
+          <span>{failure.message}</span>
+          {failure.retry && <button type="button" style={control} onClick={() => void run(failure.method)}>다시 시도</button>}
+        </div>}
+        <p>읽기 도구(파일·코드·DB 조회, 웹 검색) 승인 카드만 자동 승인됩니다. 러너 제출·배포·DB 쓰기·주문·외부 발송은 항상 대표님이 직접 누릅니다.</p>
+        <div style={row}>
+          <label style={row}>시간
+            <select style={control} disabled={!canEdit} value={draft.hours} onChange={event => {
+              const hours = HOURS.find(value => value === Number(event.target.value));
+              if (hours) setDraft(prev => ({ ...prev, hours }));
+            }}>
+              {HOURS.map(hours => <option key={hours} value={hours}>{hours}시간</option>)}
+            </select>
+          </label>
+          <label style={row}>건수
+            <select style={control} disabled={!canEdit} value={draft.maxCount} onChange={event => {
+              const maxCount = COUNTS.find(value => value === Number(event.target.value));
+              if (maxCount) setDraft(prev => ({ ...prev, maxCount }));
+            }}>
+              {COUNTS.map(count => <option key={count} value={count}>{count}건</option>)}
+            </select>
+          </label>
+        </div>
+        <fieldset style={group}>
+          <legend>제외 항목</legend>
+          {DEFAULT_EXCLUSIONS.map(([key, label]) => <label key={key} style={checkLabel}>
+            <input type="checkbox" checked disabled />
+            {label} <span><span aria-hidden="true">🔒</span> 항상 수동</span>
+          </label>)}
+          <label style={checkLabel}>
+            <input type="checkbox" checked={draft.excludeRead} disabled={!canEdit} onChange={event => {
+              setDraft({ ...draft, excludeRead: event.target.checked });
+            }} />
+            읽기 도구
+          </label>
+        </fieldset>
+        <div style={row}>
+          <button type="button" style={control} disabled={!canEdit} onClick={() => setDraft(READ_PRESET)}>읽기 조사</button>
+          <button type="button" style={{ ...control, opacity: 0.65 }} aria-describedby={templateHintId} disabled>러너 재작업·push까지만</button>
+          <button type="button" style={{ ...control, opacity: 0.65 }} aria-describedby={templateHintId} disabled>문서 초안</button>
+          <p id={templateHintId}>{TEMPLATE_HINT}</p>
+        </div>
+        <div style={row}>
+          <button type="button" style={control} disabled={!canEdit} onClick={() => void run("PUT")}>{enabled ? "갱신" : "켜기"}</button>
+          <button type="button" style={control} disabled={!canEdit || !enabled} onClick={() => void run("DELETE")}>즉시 해제</button>
+        </div>
+        <div>
+          <h3 style={{ fontWeight: 700 }}>최근 자동승인</h3>
+          {policy && (policy.recent_auto_approvals.length === 0 ? <p>최근 기록이 없습니다.</p> :
+            <ul style={{ display: "grid", gap: 8, padding: 0, marginTop: 6, listStyle: "none" }}>
+              {policy.recent_auto_approvals.slice(0, 10).map(item => <li key={item.id}>
+                <div style={row}>
+                  <time dateTime={item.decided_at ?? undefined}>{formatKst(item.decided_at)}</time>
+                  <strong>{Object.hasOwn(TOOL_NAMES, item.action_type) ? TOOL_NAMES[item.action_type] : "기타 도구"}</strong>
+                </div>
+                <span style={summary} title={item.action_summary ?? undefined}>{item.action_summary || "—"}</span>
+              </li>)}
+            </ul>)}
+        </div>
+      </section>
+    </dialog>
+  </>;
+}
