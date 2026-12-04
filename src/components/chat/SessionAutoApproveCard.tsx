@@ -26,7 +26,7 @@ const TOOL_NAMES: Record<string, string> = {
 
 type Draft = {
   hours: (typeof HOURS)[number];
-  maxCount: (typeof COUNTS)[number];
+  maxCount: (typeof COUNTS)[number] | null;
   excludeRead: boolean;
   allowed: string[];
 };
@@ -35,7 +35,8 @@ type Policy = {
   expires_at?: string | null;
   created_at?: string | null;
   max_count?: number | null;
-  remaining_count: number;
+  remaining_count: number | null;
+  unlimited?: boolean;
   remaining_seconds: number;
   excluded_categories: string[];
   selectable_categories?: { key: string; label: string; risk: string }[];
@@ -75,7 +76,7 @@ function draftFromPolicy(policy: Policy): Draft {
   const duration = (Date.parse(policy.expires_at ?? "") - Date.parse(policy.created_at ?? "")) / 3_600_000;
   return {
     hours: HOURS.find(hours => hours === duration) ?? INITIAL_DRAFT.hours,
-    maxCount: COUNTS.find(count => count === policy.max_count) ?? INITIAL_DRAFT.maxCount,
+    maxCount: policy.unlimited === true ? null : COUNTS.find(count => count === policy.max_count) ?? INITIAL_DRAFT.maxCount,
     excludeRead: policy.excluded_categories.includes("read_only"),
     allowed: policy.allowed_categories ?? [],
   };
@@ -139,6 +140,7 @@ export default function SessionAutoApproveCard({ sessionId }: { sessionId: strin
     if (method === "PUT" && supportsSelection && highLabels.length > 0 && !window.confirm(
       `다음 항목의 자동승인을 허용할까요?\n${highLabels.join(", ")}\n분류 불가 작업과 위험도 high 카드는 계속 수동 승인`,
     )) return;
+    if (method === "PUT" && draft.maxCount === null && !window.confirm("만료 시간까지 횟수 제한 없이 자동승인합니다")) return;
 
     const requestEpoch = ++epoch.current;
     const controller = new AbortController();
@@ -212,7 +214,7 @@ export default function SessionAutoApproveCard({ sessionId }: { sessionId: strin
           <strong>{enabled ? "켜짐" : "꺼짐"}</strong>
           <div style={row}>
             <span>남은 시간 {formatRemaining(enabled ? seconds : 0)}</span>
-            <span>남은 횟수 {policy.remaining_count}/{policy.max_count ?? "—"}</span>
+            <span>남은 횟수 {policy.unlimited === true ? "무제한" : `${policy.remaining_count}/${policy.max_count ?? "—"}`}</span>
             <span>만료 시각 <time dateTime={policy.expires_at ?? undefined}>{formatKst(policy.expires_at)}</time></span>
           </div>
         </div>}
@@ -233,11 +235,16 @@ export default function SessionAutoApproveCard({ sessionId }: { sessionId: strin
             </select>
           </label>
           <label style={row}>건수
-            <select style={control} disabled={!canEdit} value={draft.maxCount} onChange={event => {
+            <select style={control} disabled={!canEdit} value={draft.maxCount ?? "unlimited"} onChange={event => {
+              if (event.target.value === "unlimited") {
+                setDraft(prev => ({ ...prev, maxCount: null }));
+                return;
+              }
               const maxCount = COUNTS.find(value => value === Number(event.target.value));
               if (maxCount) setDraft(prev => ({ ...prev, maxCount }));
             }}>
               {COUNTS.map(count => <option key={count} value={count}>{count}건</option>)}
+              <option value="unlimited">무제한</option>
             </select>
           </label>
         </div>

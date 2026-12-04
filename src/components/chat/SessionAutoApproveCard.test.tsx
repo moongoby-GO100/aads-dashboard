@@ -49,6 +49,7 @@ type Element = ReactElement<{
   role?: string;
   disabled?: boolean;
   checked?: boolean;
+  value?: string | number;
   dateTime?: string;
   onClick?: () => void;
   onChange?: (event: { target: { checked?: boolean; value?: string } }) => void;
@@ -120,6 +121,54 @@ beforeEach(() => {
 afterEach(() => vi.unstubAllGlobals());
 
 describe("세션 자동승인 설정 카드", () => {
+  it("무제한 선택을 확인하면 max_count를 null로 저장한다", async () => {
+    confirm.mockReturnValue(true);
+    const card = mount();
+    card.click("자동승인");
+    await flush();
+    const label = card.render().find(item => item.type === "label" && content(item.props.children).startsWith("건수"))!;
+    elements(label).find(item => item.type === "select")!.props.onChange?.({ target: { value: "unlimited" } });
+    card.click("켜기");
+    expect(confirm).toHaveBeenCalledOnce();
+    expect(confirm).toHaveBeenCalledWith("만료 시간까지 횟수 제한 없이 자동승인합니다");
+    expect(JSON.parse(request.mock.calls[1][1]!.body as string).max_count).toBeNull();
+    await flush();
+  });
+
+  it("무제한 정책을 표시하고 선택 상태를 복원한다", async () => {
+    request.mockResolvedValueOnce({ ...on, unlimited: true, max_count: null, remaining_count: null });
+    const card = mount();
+    card.click("자동승인");
+    await flush();
+    expect(card.text()).toContain("남은 횟수 무제한");
+    expect(card.text()).not.toContain("null");
+    expect(card.text()).not.toContain("남은 횟수 —");
+    const label = card.render().find(item => item.type === "label" && content(item.props.children).startsWith("건수"))!;
+    expect(elements(label).find(item => item.type === "select")!.props.value).toBe("unlimited");
+  });
+
+  it("구 API 정책은 숫자 횟수와 선택 상태를 유지한다", async () => {
+    request.mockResolvedValueOnce(on);
+    const card = mount();
+    card.click("자동승인");
+    await flush();
+    expect(card.text()).toContain("남은 횟수 49/50");
+    const label = card.render().find(item => item.type === "label" && content(item.props.children).startsWith("건수"))!;
+    expect(elements(label).find(item => item.type === "select")!.props.value).toBe(50);
+  });
+
+  it("무제한 확인을 취소하면 저장하지 않는다", async () => {
+    confirm.mockReturnValue(false);
+    const card = mount();
+    card.click("자동승인");
+    await flush();
+    const label = card.render().find(item => item.type === "label" && content(item.props.children).startsWith("건수"))!;
+    elements(label).find(item => item.type === "select")!.props.onChange?.({ target: { value: "unlimited" } });
+    card.click("켜기");
+    expect(confirm).toHaveBeenCalledWith("만료 시간까지 횟수 제한 없이 자동승인합니다");
+    expect(request).toHaveBeenCalledTimes(1);
+  });
+
   it("선택 가능한 7종은 기본 해제이며 전체 선택과 개별 해제를 저장한다", async () => {
     request.mockResolvedValue(selectableOff);
     confirm.mockReturnValue(true);
