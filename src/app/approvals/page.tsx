@@ -18,11 +18,16 @@
  * 에이전트가 자기 요청을 스스로 승인할 수 있으면 게이트가 없는 것과 같다.
  */
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { chatApi } from "@/app/chat/api";
 import Header from "@/components/Header";
 import { api } from "@/lib/api";
 import { ApprovalCardError, HighRiskConfirmDialog } from "@/components/chat/ApprovalHighRisk";
-import { classifyApprovalError, type HighRiskRequest } from "@/lib/approvalDecision";
+import { ApprovalSelectAll } from "@/components/chat/ApprovalSelectAll";
+import {
+  classifyApprovalError, getApprovalSelection, runApprovalDecision, SINGLE_APPROVAL_GRANT,
+  toggleApprovalSelection, type HighRiskRequest,
+} from "@/lib/approvalDecision";
 
 interface Pending {
   id: string;
@@ -81,8 +86,26 @@ export default function ApprovalsPage() {
   const [done, setDone] = useState<Record<string, string>>({});
   const [cardErrors, setCardErrors] = useState<Record<string, string>>({});
   const [highRisk, setHighRisk] = useState<(HighRiskRequest & { mission: boolean }) | null>(null);
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
+  const [bulkResult, setBulkResult] = useState("");
+  const actionInFlight = useRef(false);
+  const loadVersion = useRef(0);
+  const selection = getApprovalSelection(items, selectedIds);
+
+  const startAction = useCallback((key: string) => {
+    if (actionInFlight.current) return false;
+    actionInFlight.current = true;
+    setBusy(key);
+    return true;
+  }, []);
+
+  const finishAction = useCallback(() => {
+    actionInFlight.current = false;
+    setBusy(null);
+  }, []);
 
   const load = useCallback(async () => {
+    const version = ++loadVersion.current;
     setError(null);
     try {
       const [p, n, g] = await Promise.allSettled([
@@ -90,20 +113,27 @@ export default function ApprovalsPage() {
         api.getApprovalNotifications() as Promise<{ notifications: Notification[] }>,
         api.getApprovalGateStatus() as Promise<GateStatus>,
       ]);
-      if (p.status === "fulfilled") setItems(p.value.pending || []);
-      else throw p.reason;
+      if (version !== loadVersion.current) return;
+      if (p.status === "rejected") throw p.reason;
+      const pending = p.value.pending || [];
+      setItems(pending);
+      setSelectedIds((prev) => {
+        const live = getApprovalSelection(pending, prev).selectedIds;
+        return live.length === prev.size ? prev : new Set(live);
+      });
       if (n.status === "fulfilled") setNotes(n.value.notifications || []);
       if (g.status === "fulfilled") setGate(g.value);
     } catch (e) {
-      setError(e instanceof Error ? e.message : "불러오지 못했습니다");
+      if (version === loadVersion.current) setError(e instanceof Error ? e.message : "불러오지 못했습니다");
     } finally {
-      setLoading(false);
+      if (version === loadVersion.current) setLoading(false);
     }
   }, []);
 
   useEffect(() => {
     void load();
     const iv = setInterval(() => {
+      if (actionInFlight.current) return;
       if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
       void load();
     }, 20_000);
@@ -143,6 +173,12 @@ export default function ApprovalsPage() {
     });
   }, []);
 
+  const removeApproval = useCallback((id: string) => {
+    ++loadVersion.current;
+    setItems((prev) => prev.filter((item) => item.id !== id));
+    setSelectedIds((prev) => prev.has(id) ? toggleApprovalSelection(prev, [id]) : prev);
+  }, []);
+
   // 외부 쓰기 포함 레시피 승인은 서버가 409 high_risk_confirmation_required 로 한 번 되돌린다.
   // 그 경우에만 재확인 대화상자를 열고, 확인한 그 한 건에만 confirm_high_risk=true 를 보낸다.
   const decide = useCallback(async (
@@ -151,7 +187,7 @@ export default function ApprovalsPage() {
     scope: "single" | "mission" = "single",
     confirmHighRisk = false,
   ) => {
-    setBusy(id);
+    if (!startAction(id)) return;
     setCardError(id, "");
     try {
       await api.decideApproval(id, decision, "", {
@@ -160,7 +196,7 @@ export default function ApprovalsPage() {
         confirmHighRisk,
       });
       setDone((p) => ({ ...p, [id]: decision === "rejected" ? "거부" : scope === "mission" ? "미션 승인" : "승인" }));
-      setItems((p) => p.filter((x) => x.id !== id));
+      removeApproval(id);
       setHighRisk((h) => (h && h.id === id ? null : h));
     } catch (e) {
       const failure = classifyApprovalError(e);
@@ -178,25 +214,70 @@ export default function ApprovalsPage() {
         if (failure.refresh) void load();
       }
     } finally {
-      setBusy(null);
+      finishAction();
     }
-  }, [grantHours, grantCount, items, load, setCardError]);
+  }, [finishAction, grantHours, grantCount, items, load, removeApproval, setCardError, startAction]);
+
+  const decideBulk = async (decision: "approved" | "rejected") => {
+    if (selection.selectedIds.length === 0 || !startAction("bulk")) return;
+    setBulkResult("");
+    let succeeded = 0;
+    let refresh = false;
+    const reasons = new Set<string>();
+    try {
+      for (const [index, id] of selection.selectedIds.entries()) {
+        setCardError(id, "");
+        const outcome = await runApprovalDecision(
+          (path) => chatApi(path, { method: "POST" }),
+          { id, decision, grant: { scope: "single", ...SINGLE_APPROVAL_GRANT } },
+        );
+        if (outcome.status === "ok") {
+          removeApproval(id);
+          succeeded++;
+          continue;
+        }
+        const { failure } = outcome;
+        const message = outcome.status === "needs_confirm"
+          ? `${failure.message} 카드에서 개별 승인해 주세요.`
+          : failure.message;
+        reasons.add(message);
+        setCardError(id, message);
+        refresh ||= failure.refresh;
+        if (failure.stopBatch) {
+          const unattempted = selection.selectedIds.length - index - 1;
+          if (unattempted > 0) reasons.add(`나머지 ${unattempted}건은 요청을 보내지 않았습니다.`);
+          break;
+        }
+      }
+      const verb = decision === "approved" ? "승인" : "거부";
+      const failed = selection.selectedIds.length - succeeded;
+      setBulkResult(`${verb} ${succeeded}건 / 실패 ${failed}건${failed ? `(${[...reasons].join(" · ")})` : ""}`);
+      if (refresh) void load();
+    } finally {
+      finishAction();
+    }
+  };
 
   const ackAll = useCallback(async () => {
-    setBusy("ack-all");
+    if (!startAction("ack-all")) return;
     try {
       await api.acknowledgeAllApprovalNotifications();
       setNotes([]);
     } catch (e) {
       setError(e instanceof Error ? e.message : "확인 처리하지 못했습니다");
     } finally {
-      setBusy(null);
+      finishAction();
     }
-  }, []);
+  }, [finishAction, startAction]);
 
   const card: React.CSSProperties = {
     background: "var(--bg-card)", border: "1px solid var(--border)",
     borderRadius: 12, padding: 16,
+  };
+  const bulkDisabled = busy !== null || selection.selectedIds.length === 0;
+  const bulkButton: React.CSSProperties = {
+    minHeight: 44, padding: "6px 14px", borderRadius: 8, fontSize: 13, fontWeight: 600,
+    opacity: bulkDisabled ? .5 : 1,
   };
 
   return (
@@ -268,6 +349,41 @@ export default function ApprovalsPage() {
           </div>
         </div>
 
+        {items.length > 0 && (
+          <div style={{
+            display: "flex", alignItems: "center", flexWrap: "wrap", gap: 8, marginBottom: 12,
+            fontSize: 13, color: "var(--text-secondary)",
+          }}>
+            <ApprovalSelectAll
+              eligibleCount={selection.eligibleIds.length}
+              selectedCount={selection.selectedIds.length}
+              disabled={busy !== null}
+              onToggle={() => setSelectedIds((prev) => toggleApprovalSelection(prev, selection.eligibleIds))}
+            />
+            <span>선택 {selection.selectedIds.length}건</span>
+            {selection.criticalCount > 0 && <span>주문·자금 {selection.criticalCount}건은 개별 승인</span>}
+            <button
+              onClick={() => void decideBulk("approved")}
+              disabled={bulkDisabled}
+              style={{ ...bulkButton, border: "none", background: "#16a34a", color: "#fff" }}
+            >
+              선택 승인(이번만)
+            </button>
+            <button
+              onClick={() => void decideBulk("rejected")}
+              disabled={bulkDisabled}
+              style={{ ...bulkButton, border: "1px solid var(--border)", background: "var(--bg-card)", color: "var(--text-secondary)" }}
+            >
+              선택 거부
+            </button>
+          </div>
+        )}
+        {(bulkResult || busy === "bulk") && (
+          <div role="status" style={{ ...card, marginBottom: 12, overflowWrap: "anywhere", color: "var(--text-primary)" }}>
+            {busy === "bulk" ? "선택한 승인 카드를 처리 중입니다." : bulkResult}
+          </div>
+        )}
+
         {!loading && items.length === 0 && !error && (
           <div style={{ ...card, color: "var(--text-secondary)", fontSize: 14 }}>
             대기 중인 승인이 없습니다.
@@ -281,7 +397,7 @@ export default function ApprovalsPage() {
           <HighRiskConfirmDialog
             request={highRisk}
             pendingCount={1}
-            busy={busy === highRisk.id}
+            busy={busy !== null}
             onConfirm={() => void decide(highRisk.id, "approved", highRisk.mission ? "mission" : "single", true)}
             onCancel={() => { setCardError(highRisk.id, ""); setHighRisk(null); }}
           />
@@ -292,6 +408,13 @@ export default function ApprovalsPage() {
           return (
             <div key={it.id} style={{ ...card, marginBottom: 12, borderLeft: `4px solid ${rk.color}` }}>
               <div style={{ display: "flex", gap: 8, alignItems: "baseline", flexWrap: "wrap" }}>
+                <input
+                  type="checkbox"
+                  aria-label={it.risk === "critical" ? `${it.tool} 개별 처리 대상` : `${it.tool} 일괄 처리 선택`}
+                  checked={it.risk !== "critical" && selectedIds.has(it.id)}
+                  disabled={busy !== null || it.risk === "critical"}
+                  onChange={() => setSelectedIds((prev) => toggleApprovalSelection(prev, [it.id]))}
+                />
                 <span style={{
                   fontSize: 11, padding: "2px 8px", borderRadius: 999,
                   background: `${rk.color}22`, color: rk.color, fontWeight: 700,
@@ -325,7 +448,7 @@ export default function ApprovalsPage() {
               <div style={{ display: "flex", gap: 8, marginTop: 12, flexWrap: "wrap" }}>
                 <button
                   onClick={() => void decide(it.id, "approved", "single")}
-                  disabled={busy === it.id}
+                  disabled={busy !== null}
                   style={{
                     padding: "7px 16px", borderRadius: 8, fontSize: 13, fontWeight: 600,
                     border: "none", background: "#16a34a", color: "#fff",
@@ -336,7 +459,7 @@ export default function ApprovalsPage() {
                 </button>
                 <button
                   onClick={() => void decide(it.id, "approved", "mission")}
-                  disabled={busy === it.id}
+                  disabled={busy !== null}
                   style={{
                     padding: "7px 16px", borderRadius: 8, fontSize: 13, fontWeight: 600,
                     border: "1px solid #16a34a", background: "transparent", color: "#16a34a",
@@ -347,7 +470,7 @@ export default function ApprovalsPage() {
                 </button>
                 <button
                   onClick={() => void decide(it.id, "rejected")}
-                  disabled={busy === it.id}
+                  disabled={busy !== null}
                   style={{
                     padding: "7px 16px", borderRadius: 8, fontSize: 13, fontWeight: 600,
                     border: "1px solid var(--border)", background: "var(--bg-card)",
@@ -398,7 +521,7 @@ export default function ApprovalsPage() {
               <div style={{ padding: "10px 14px", borderTop: "1px solid var(--border)", textAlign: "right" }}>
                 <button
                   onClick={() => void ackAll()}
-                  disabled={busy === "ack-all"}
+                  disabled={busy !== null}
                   style={{
                     padding: "6px 14px", borderRadius: 8, fontSize: 12.5, fontWeight: 600,
                     border: "1px solid var(--border)", background: "var(--bg-card)",

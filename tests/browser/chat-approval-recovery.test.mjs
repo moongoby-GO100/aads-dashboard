@@ -7,16 +7,16 @@ import ts from 'typescript';
 const require = createRequire(import.meta.url);
 const source = fs.readFileSync('src/app/chat/page.tsx', 'utf8');
 const ast = ts.createSourceFile('page.tsx', source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
-function select(predicate) {
+function select(predicate, tree = ast) {
   const matches = [];
   function visit(node) { if (predicate(node)) matches.push(node); ts.forEachChild(node, visit); }
-  visit(ast);
+  visit(tree);
   assert.equal(matches.length, 1, 'Production source fragment must be unique');
-  return matches[0].getText(ast);
+  return matches[0].getText(tree);
 }
-function declaration(name) {
+function declaration(name, tree = ast) {
   return select(node => (ts.isVariableStatement(node) && node.declarationList.declarations.some(d => ts.isIdentifier(d.name) && d.name.text === name))
-    || (ts.isFunctionDeclaration(node) && node.name?.text === name));
+    || (ts.isFunctionDeclaration(node) && node.name?.text === name), tree);
 }
 function browserScript() {
   const modules = new Map();
@@ -31,33 +31,51 @@ function browserScript() {
   const portal = bundle(require.resolve('react-dom'));
   const critical = select(node => ts.isConditionalExpression(node) && node.condition.getText(ast) === 'a.risk === "critical"');
   const dialog = select(node => ts.isJsxExpression(node) && node.expression?.getText(ast).startsWith('popupApprovals.length > 0 &&'));
+  const bottom = select(node => ts.isJsxExpression(node) && node.expression?.getText(ast).startsWith('bottomApprovals.length > 0 &&'));
   const badge = select(node => ts.isJsxExpression(node) && node.expression?.getText(ast).startsWith('approvals.length > 0 && popupApprovals.length === 0 &&'));
+  const decisionPath = 'src/lib/approvalDecision.ts';
+  const decisionAst = ts.createSourceFile(decisionPath, fs.readFileSync(decisionPath, 'utf8'), ts.ScriptTarget.Latest, true);
+  const selection = ['SINGLE_APPROVAL_GRANT', 'getApprovalSelection', 'toggleApprovalSelection']
+    .map(name => declaration(name, decisionAst).replace(/^export /, '')).join('\n');
+  const checkbox = fs.readFileSync('src/components/chat/ApprovalSelectAll.tsx', 'utf8').replace('export function', 'function');
   const code = `
 const {useState,useRef,useMemo,useCallback,useLayoutEffect}=React;
 const {createPortal}=ReactDOM;
+${selection}
+${checkbox}
 ${declaration('APPROVAL_GRANTS')}
 ${declaration('approvalScopesFor')}
 function App(){
  const [approvals,setApprovals]=useState([]), [hasMessage,setHasMessage]=useState(false);
  const [dismissedApprovalIds,setDismissedApprovalIds]=useState([]);
+ const [selectedApprovalIds,setSelectedApprovalIds]=useState(new Set());
  const fixture={id:'fixture-approval',source_message_id:'fixture-answer',tool:'run_remote_command',summary:'합성 승인 요청 — 실제 명령 실행 없음',at:'fixture',risk:'critical'};
  const approvalsRef=useRef(approvals);useLayoutEffect(()=>{approvalsRef.current=approvals;},[approvals]);
  const activeSessionRef=useRef('fixture-session'),approvalSessionRef=useRef('fixture-session');
  const inlineApprovalIds=useMemo(()=>new Set(hasMessage?approvals.map(a=>a.id):[]),[approvals,hasMessage]);
  const approvalJumpCursorRef=useRef(0);
  const chatViewportController={jumpToLatest(){}}, scrollMessageElementIntoView=()=>{},messagesEndRef={current:null};
- ${['popupStickyRef','popupApprovals','bottomApprovals','closeApprovalPopup','openApprovalPopup','jumpToPendingApproval'].map(declaration).join('\n')}
- const selectedApprovalIds=new Set(),bulkApprovalBusy=false,approvalBusy=null,approvalBusyId=null;
+ ${['popupStickyRef','popupApprovals','bottomApprovals','popupSelection','bottomSelection','closeApprovalPopup','openApprovalPopup','jumpToPendingApproval','toggleApprovalSelected'].map(name=>declaration(name)).join('\n')}
+ const bulkApprovalBusy=false,approvalBusy=null,approvalBusyId=null;
  const screenSize=innerWidth<600?'mobile':'desktop';
  const decideApproval=(id,decision,scope)=>{window.decisions.push({id,decision,scope});};
- const decideApprovalBulk=()=>{throw Error('Critical approval must never use bulk');};
- const toggleApprovalSelected=()=>{};
+ const decideApprovalBulk=(ids,decision,scope)=>{
+   if(ids.includes(fixture.id)) throw Error('Critical approval must never use bulk');
+   window.decisions.push({ids,decision,scope});
+ };
  const approvalCardErrors={},dismissApprovalCardError=()=>{},refreshActiveApprovals=()=>{},ApprovalCardError=()=>null;
  const onOpenApproval=openApprovalPopup;
- window.fixture={message:()=>setHasMessage(true),approval:()=>setApprovals([fixture]),reset:()=>{setApprovals([]);setHasMessage(false);setDismissedApprovalIds([]);popupStickyRef.current.clear();},stale:()=>{approvalSessionRef.current='other-session';}};
+ window.fixture={
+   message:()=>setHasMessage(true),
+   approval:()=>setApprovals([fixture]),
+   bulk:()=>setApprovals([fixture,...['one','two'].map(id=>({...fixture,id,risk:'high',source_message_id:null}))]),
+   reset:()=>{setApprovals([]);setHasMessage(false);setDismissedApprovalIds([]);popupStickyRef.current.clear();},
+   stale:()=>{approvalSessionRef.current='other-session';},
+ };
  return <main style={{padding:24}}><h1>승인창 복구 격리 검증</h1>
  {hasMessage&&approvals.map(a=><section key={a.id} data-message-id="fixture-answer" data-approval-id={a.id}>{${critical}}</section>)}
  ${dialog}
+ <section aria-label="답변 하단 승인">${bottom}</section>
  ${badge}
  </main>;
 }
@@ -100,4 +118,53 @@ test('production approval UI: both arrival orders, dismiss, inline/badge reopen,
       }
     }
   } finally {await browser.close();}
+});
+
+test('chat popup and bottom panel select only visible noncritical cards', { timeout: 30000 }, async () => {
+  const { chromium } = require(process.env.AADS_PLAYWRIGHT_MODULE || 'playwright-core');
+  const browser = await chromium.launch({
+    headless: true,
+    args: ['--no-sandbox'],
+    ...(process.env.AADS_CHROMIUM_PATH ? { executablePath: process.env.AADS_CHROMIUM_PATH } : {}),
+  });
+  try {
+    const page = await browser.newPage({ viewport: { width: 390, height: 900 } });
+    const errors = [];
+    page.on('pageerror', error => errors.push(error.message));
+    await page.setContent('<meta charset="utf-8"><div id="root"></div>');
+    await page.addScriptTag({ content: browserScript() });
+    await page.waitForFunction(() => !!window.fixture);
+    await page.evaluate(() => window.fixture.bulk());
+    const popup = page.getByRole('dialog');
+    const bottom = page.getByRole('region', { name: '답변 하단 승인' });
+
+    for (const [panel, approveLabel] of [
+      [popup, '선택 일괄 승인(이번만)'],
+      [bottom, '선택 일괄 승인'],
+    ]) {
+      const all = panel.getByRole('checkbox', { name: '승인 카드 전체 선택' });
+      const rows = panel.getByRole('checkbox', { name: '일괄 승인 선택', exact: true });
+      await all.waitFor();
+      assert.ok((await all.locator('..').boundingBox()).height >= 44);
+      assert.equal(await rows.count(), 2);
+      await panel.getByText('주문·자금 1건은 개별 승인', { exact: true }).waitFor();
+      await rows.first().check();
+      assert.equal(await all.evaluate(input => input.indeterminate), true);
+      await all.click();
+      assert.equal(await all.isChecked(), true);
+      assert.equal(await all.evaluate(input => input.indeterminate), false);
+      assert.equal(await rows.last().isChecked(), true);
+      await panel.getByRole('button', { name: approveLabel, exact: true }).click();
+      await all.click();
+      assert.deepEqual(await rows.evaluateAll(inputs => inputs.map(input => input.checked)), [false, false]);
+      if (panel === popup) await popup.getByRole('button', { name: /나중에/ }).click();
+    }
+    assert.deepEqual(await page.evaluate(() => window.decisions), [
+      { ids: ['one', 'two'], decision: 'approved', scope: 'single' },
+      { ids: ['one', 'two'], decision: 'approved', scope: 'single' },
+    ]);
+    assert.deepEqual(errors, []);
+  } finally {
+    await browser.close();
+  }
 });

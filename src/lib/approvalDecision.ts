@@ -27,6 +27,29 @@ export interface ApprovalFailure {
 }
 
 export const HIGH_RISK_DETAIL = "high_risk_confirmation_required";
+export const SINGLE_APPROVAL_GRANT = { hours: 2, max: 1 } as const;
+
+export function getApprovalSelection(
+  cards: ReadonlyArray<{ id: string; risk?: string }>,
+  selection: ReadonlySet<string>,
+) {
+  const eligible = new Set(cards.filter((card) => card.risk !== "critical").map((card) => card.id));
+  return {
+    eligibleIds: [...eligible],
+    selectedIds: [...selection].filter((id) => eligible.has(id)),
+    criticalCount: cards.filter((card) => card.risk === "critical").length,
+  };
+}
+
+export function toggleApprovalSelection(selection: Set<string>, ids: readonly string[]): Set<string> {
+  const clear = ids.every((id) => selection.has(id));
+  const next = new Set(selection);
+  for (const id of ids) {
+    if (clear) next.delete(id);
+    else next.add(id);
+  }
+  return next;
+}
 
 function statusAndBody(reason: unknown): { status: number; body: string } {
   const raw = reason instanceof Error ? reason.message : String(reason ?? "");

@@ -41,7 +41,11 @@ import SessionSummaryCard from "@/components/chat/SessionSummaryCard";
 import ConfidenceBadge from "@/components/chat/ConfidenceBadge";
 import VaultCredentialCard, { type VaultCredentialCardData } from "@/components/chat/VaultCredentialCard";
 import { ApprovalCardError, HighRiskConfirmDialog } from "@/components/chat/ApprovalHighRisk";
-import { enqueueHighRisk, pruneHighRisk, runApprovalDecision, type HighRiskRequest } from "@/lib/approvalDecision";
+import { ApprovalSelectAll } from "@/components/chat/ApprovalSelectAll";
+import {
+  enqueueHighRisk, getApprovalSelection, pruneHighRisk, runApprovalDecision, SINGLE_APPROVAL_GRANT,
+  toggleApprovalSelection, type HighRiskRequest,
+} from "@/lib/approvalDecision";
 import AutomationDraftCard from "@/components/chat/AutomationDraftCard";
 import { useAutomationDraftCards } from "@/features/chat/automation/useAutomationDraftCards";
 import { parseRunConfirmationText, type RunConfirmation } from "@/lib/automationRunConfirm";
@@ -2656,7 +2660,7 @@ type ApprovalScope = "single" | "mission" | "session" | "project";
 // (12시간 카드 89장에 실사용 18회). 범위를 넓히되 **무제한은 두지 않는다** —
 // 넓을수록 오래 가지만 시간과 횟수가 둘 다 걸려 있다.
 const APPROVAL_GRANTS: Record<ApprovalScope, { hours: number; max: number; label: string; hint: string }> = {
-  single: { hours: 2, max: 1, label: "이번 건만", hint: "이 요청 하나만 1회 허용 (2시간)" },
+  single: { ...SINGLE_APPROVAL_GRANT, label: "이번 건만", hint: "이 요청 하나만 1회 허용 (2시간)" },
   mission: { hours: 2, max: 20, label: "같은 대상", hint: "이 대화에서 같은 도구로 같은 대상을 최대 20회 (2시간)" },
   session: { hours: 4, max: 50, label: "이 대화 동안", hint: "이 대화에서 같은 도구를 대상 구분 없이 최대 50회 (4시간)" },
   project: { hours: 8, max: 100, label: "이 프로젝트 동안", hint: "다른 대화까지 포함해 같은 프로젝트에서 같은 도구를 최대 100회 (8시간)" },
@@ -4739,12 +4743,8 @@ export default function ChatPage() {
   // 위해 선택 대상에서 제외하고 개별 클릭만 받는다 (2026-09-15).
   const [selectedApprovalIds, setSelectedApprovalIds] = useState<Set<string>>(new Set());
   const [bulkApprovalBusy, setBulkApprovalBusy] = useState(false);
-  const toggleApprovalSelected = useCallback((id: string) => {
-    setSelectedApprovalIds((prev) => {
-      const next = new Set(prev);
-      if (next.has(id)) next.delete(id); else next.add(id);
-      return next;
-    });
+  const toggleApprovalSelected = useCallback((ids: readonly string[]) => {
+    setSelectedApprovalIds((prev) => toggleApprovalSelection(prev, ids));
   }, []);
 
   // 승인 팝업 — 대화 스크롤 위치와 무관하게 화면 위로 올린다.
@@ -4841,6 +4841,14 @@ export default function ChatPage() {
   const bottomApprovals = useMemo(
     () => approvals.filter((a) => a.risk === "critical" || !inlineApprovalIds.has(a.id)),
     [approvals, inlineApprovalIds],
+  );
+  const popupSelection = useMemo(
+    () => getApprovalSelection(popupApprovals, selectedApprovalIds),
+    [popupApprovals, selectedApprovalIds],
+  );
+  const bottomSelection = useMemo(
+    () => getApprovalSelection(bottomApprovals, selectedApprovalIds),
+    [bottomApprovals, selectedApprovalIds],
   );
   const closeApprovalPopup = useCallback(() => {
     setDismissedApprovalIds(approvals.map((a) => a.id));
@@ -13613,40 +13621,51 @@ export default function ChatPage() {
                   <b>이 프로젝트 동안</b> 100회/8시간. 어느 것도 무제한이 아니며 시간이 지나면 자동 만료됩니다.
                   주문·자금(critical) 건은 넓은 범위를 쓸 수 없습니다.
                 </div>
-                {popupApprovals.filter((a) => a.risk !== "critical").length >= 2 && (
+                {popupSelection.eligibleIds.length >= 2 && (
                   <div style={{
                     display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap",
                     padding: "8px 0 10px", borderBottom: "1px dashed rgba(214,53,59,.3)", marginBottom: 4,
                   }}>
-                    <span style={{ fontSize: 12, color: "var(--ct-text2)" }}>선택 {selectedApprovalIds.size}건</span>
+                    <ApprovalSelectAll
+                      eligibleCount={popupSelection.eligibleIds.length}
+                      selectedCount={popupSelection.selectedIds.length}
+                      disabled={bulkApprovalBusy}
+                      onToggle={() => toggleApprovalSelected(popupSelection.eligibleIds)}
+                    />
+                    <span style={{ fontSize: 12, color: "var(--ct-text2)" }}>선택 {popupSelection.selectedIds.length}건</span>
+                    {popupSelection.criticalCount > 0 && (
+                      <span style={{ fontSize: 11.5, color: "var(--ct-text2)" }}>
+                        주문·자금 {popupSelection.criticalCount}건은 개별 승인
+                      </span>
+                    )}
                     <button
-                      onClick={() => void decideApprovalBulk(Array.from(selectedApprovalIds), "approved", "single")}
-                      disabled={bulkApprovalBusy || selectedApprovalIds.size === 0}
+                      onClick={() => void decideApprovalBulk(popupSelection.selectedIds, "approved", "single")}
+                      disabled={bulkApprovalBusy || popupSelection.selectedIds.length === 0}
                       style={{
                         padding: "6px 14px", borderRadius: 7, fontSize: 12, fontWeight: 700, border: "none",
                         background: "#16a34a", color: "#fff",
-                        cursor: selectedApprovalIds.size === 0 ? "default" : "pointer",
-                        opacity: selectedApprovalIds.size === 0 || bulkApprovalBusy ? .5 : 1,
+                        cursor: popupSelection.selectedIds.length === 0 ? "default" : "pointer",
+                        opacity: popupSelection.selectedIds.length === 0 || bulkApprovalBusy ? .5 : 1,
                       }}
                     >선택 일괄 승인(이번만)</button>
                     <button
-                      onClick={() => void decideApprovalBulk(Array.from(selectedApprovalIds), "approved", "mission")}
-                      disabled={bulkApprovalBusy || selectedApprovalIds.size === 0}
+                      onClick={() => void decideApprovalBulk(popupSelection.selectedIds, "approved", "mission")}
+                      disabled={bulkApprovalBusy || popupSelection.selectedIds.length === 0}
                       style={{
                         padding: "6px 14px", borderRadius: 7, fontSize: 12, fontWeight: 700,
                         border: "1px solid #16a34a", background: "transparent", color: "#16a34a",
-                        cursor: selectedApprovalIds.size === 0 ? "default" : "pointer",
-                        opacity: selectedApprovalIds.size === 0 || bulkApprovalBusy ? .5 : 1,
+                        cursor: popupSelection.selectedIds.length === 0 ? "default" : "pointer",
+                        opacity: popupSelection.selectedIds.length === 0 || bulkApprovalBusy ? .5 : 1,
                       }}
                     >선택 일괄 승인(미션 동안)</button>
                     <button
-                      onClick={() => void decideApprovalBulk(Array.from(selectedApprovalIds), "rejected")}
-                      disabled={bulkApprovalBusy || selectedApprovalIds.size === 0}
+                      onClick={() => void decideApprovalBulk(popupSelection.selectedIds, "rejected")}
+                      disabled={bulkApprovalBusy || popupSelection.selectedIds.length === 0}
                       style={{
                         padding: "6px 14px", borderRadius: 7, fontSize: 12, fontWeight: 600,
                         border: "1px solid var(--ct-border)", background: "transparent", color: "var(--ct-text2)",
-                        cursor: selectedApprovalIds.size === 0 ? "default" : "pointer",
-                        opacity: selectedApprovalIds.size === 0 || bulkApprovalBusy ? .5 : 1,
+                        cursor: popupSelection.selectedIds.length === 0 ? "default" : "pointer",
+                        opacity: popupSelection.selectedIds.length === 0 || bulkApprovalBusy ? .5 : 1,
                       }}
                     >선택 일괄 거부</button>
                   </div>
@@ -13660,7 +13679,7 @@ export default function ChatPage() {
                         <input
                           type="checkbox"
                           checked={selectedApprovalIds.has(a.id)}
-                          onChange={() => toggleApprovalSelected(a.id)}
+                          onChange={() => toggleApprovalSelected([a.id])}
                           disabled={bulkApprovalBusy}
                           aria-label="일괄 승인 선택"
                           style={{ width: 15, height: 15, cursor: "pointer", flex: "0 0 auto" }}
@@ -13795,37 +13814,48 @@ export default function ChatPage() {
                 <b>같은 대상</b> 20회/2시간, <b>이 대화 동안</b> 50회/4시간,{" "}
                 <b>이 프로젝트 동안</b> 100회/8시간이며 전부 자동 만료됩니다.
               </div>
-              {bottomApprovals.filter((a) => a.risk !== "critical").length >= 2 && (
+              {bottomSelection.eligibleIds.length >= 2 && (
                 <div style={{ display: "flex", alignItems: "center", gap: 7, flexWrap: "wrap", padding: "6px 0 8px" }}>
-                  <span style={{ fontSize: 11.5, color: "var(--ct-text2)" }}>선택 {selectedApprovalIds.size}건</span>
+                  <ApprovalSelectAll
+                    eligibleCount={bottomSelection.eligibleIds.length}
+                    selectedCount={bottomSelection.selectedIds.length}
+                    disabled={bulkApprovalBusy}
+                    onToggle={() => toggleApprovalSelected(bottomSelection.eligibleIds)}
+                  />
+                  <span style={{ fontSize: 11.5, color: "var(--ct-text2)" }}>선택 {bottomSelection.selectedIds.length}건</span>
+                  {bottomSelection.criticalCount > 0 && (
+                    <span style={{ fontSize: 11.5, color: "var(--ct-text2)" }}>
+                      주문·자금 {bottomSelection.criticalCount}건은 개별 승인
+                    </span>
+                  )}
                   <button
-                    onClick={() => void decideApprovalBulk(Array.from(selectedApprovalIds), "approved", "single")}
-                    disabled={bulkApprovalBusy || selectedApprovalIds.size === 0}
+                    onClick={() => void decideApprovalBulk(bottomSelection.selectedIds, "approved", "single")}
+                    disabled={bulkApprovalBusy || bottomSelection.selectedIds.length === 0}
                     style={{
                       padding: "4px 12px", borderRadius: 7, fontSize: 11.5, fontWeight: 700, border: "none",
                       background: "#16a34a", color: "#fff",
-                      cursor: selectedApprovalIds.size === 0 ? "default" : "pointer",
-                      opacity: selectedApprovalIds.size === 0 || bulkApprovalBusy ? .5 : 1,
+                      cursor: bottomSelection.selectedIds.length === 0 ? "default" : "pointer",
+                      opacity: bottomSelection.selectedIds.length === 0 || bulkApprovalBusy ? .5 : 1,
                     }}
                   >선택 일괄 승인</button>
                   <button
-                    onClick={() => void decideApprovalBulk(Array.from(selectedApprovalIds), "approved", "mission")}
-                    disabled={bulkApprovalBusy || selectedApprovalIds.size === 0}
+                    onClick={() => void decideApprovalBulk(bottomSelection.selectedIds, "approved", "mission")}
+                    disabled={bulkApprovalBusy || bottomSelection.selectedIds.length === 0}
                     style={{
                       padding: "4px 12px", borderRadius: 7, fontSize: 11.5, fontWeight: 700,
                       border: "1px solid #16a34a", background: "transparent", color: "#16a34a",
-                      cursor: selectedApprovalIds.size === 0 ? "default" : "pointer",
-                      opacity: selectedApprovalIds.size === 0 || bulkApprovalBusy ? .5 : 1,
+                      cursor: bottomSelection.selectedIds.length === 0 ? "default" : "pointer",
+                      opacity: bottomSelection.selectedIds.length === 0 || bulkApprovalBusy ? .5 : 1,
                     }}
                   >선택 일괄 승인(미션)</button>
                   <button
-                    onClick={() => void decideApprovalBulk(Array.from(selectedApprovalIds), "rejected")}
-                    disabled={bulkApprovalBusy || selectedApprovalIds.size === 0}
+                    onClick={() => void decideApprovalBulk(bottomSelection.selectedIds, "rejected")}
+                    disabled={bulkApprovalBusy || bottomSelection.selectedIds.length === 0}
                     style={{
                       padding: "4px 12px", borderRadius: 7, fontSize: 11.5, fontWeight: 600,
                       border: "1px solid var(--ct-border)", background: "transparent", color: "var(--ct-text2)",
-                      cursor: selectedApprovalIds.size === 0 ? "default" : "pointer",
-                      opacity: selectedApprovalIds.size === 0 || bulkApprovalBusy ? .5 : 1,
+                      cursor: bottomSelection.selectedIds.length === 0 ? "default" : "pointer",
+                      opacity: bottomSelection.selectedIds.length === 0 || bulkApprovalBusy ? .5 : 1,
                     }}
                   >선택 일괄 거부</button>
                 </div>
@@ -13844,7 +13874,7 @@ export default function ChatPage() {
                       <input
                         type="checkbox"
                         checked={selectedApprovalIds.has(a.id)}
-                        onChange={() => toggleApprovalSelected(a.id)}
+                        onChange={() => toggleApprovalSelected([a.id])}
                         disabled={bulkApprovalBusy}
                         aria-label="일괄 승인 선택"
                         style={{ width: 14, height: 14, cursor: "pointer", flex: "0 0 auto" }}
