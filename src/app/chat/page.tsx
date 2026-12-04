@@ -18,7 +18,7 @@ import ChatArtifactPanel from "./ChatArtifactPanel";
 import { ChatModelSaveQueue, saveChatModelFenced } from "@/lib/chatModelSave";
 import { readCache as readModelRegistryCache, writeCache as writeModelRegistryCache } from "@/lib/modelRegistry";
 import { filterLatestModels, type ModelLatestMetadata } from "@/lib/modelLatest";
-import ModelLatestToggle, { useModelLatestPreference } from "@/components/ModelLatestToggle";
+import { useModelLatestPreference } from "@/components/ModelLatestToggle";
 import { CodePanel } from "@/components/CodePanel";
 import { GoalPanel } from "@/components/GoalPanel";
 import { MockupReviewPanel } from "@/components/MockupReviewPanel";
@@ -4520,7 +4520,7 @@ export default function ChatPage() {
   const roleIds = useMemo(() => roleOptions.map((role) => role.id), [roleOptions]);
   const [runtimeModels, setRuntimeModels] = useState<LlmRegistryModel[] | null>(null);
   const [modelPreferences, setModelPreferences] = useState<ChatModelPreference[]>([]);
-  const [showPreviousModels, setShowPreviousModels] = useModelLatestPreference();
+  const [showPreviousModels] = useModelLatestPreference();
   useEffect(() => {
     const savedMode = localStorage.getItem("aads-chat-response-mode");
     if (savedMode === "fast" || savedMode === "quality" || savedMode === "plan") {
@@ -12362,7 +12362,6 @@ export default function ChatPage() {
                 <label style={{ fontSize: "11px", color: "var(--ct-text2)", display: "block", marginBottom: "4px" }}>
                   모델
                 </label>
-                <ModelLatestToggle showPrevious={showPreviousModels} hiddenCount={latestModels.hiddenCount} onChange={setShowPreviousModels} />
                 <select
                   value={newSessionModel}
                   onChange={(e) => setNewSessionModel(e.target.value)}
@@ -12814,7 +12813,6 @@ export default function ChatPage() {
           </select>
 
           {/* Model selector */}
-          <ModelLatestToggle showPrevious={showPreviousModels} hiddenCount={latestModels.hiddenCount} onChange={setShowPreviousModels} />
           <select
             value={selectedModelValue}
             aria-label="채팅 모델"

@@ -204,6 +204,7 @@ export default function ChatModelOrderPanel() {
       {msg && <p className="text-xs" style={{ color: "var(--text-secondary)" }}>{msg}</p>}
       <ModelLatestToggle showPrevious={showPrevious} hiddenCount={latest.hiddenCount}
         onChange={(value) => { setShowPrevious(value); setModelLimit(20); }} />
+      <p className="text-xs" style={{ color: "var(--text-secondary)" }}>채팅 모델 목록에도 같은 설정이 적용됩니다.</p>
     {/* 검색 + 저장을 한 줄에. 카드 제목은 바깥 섹션이 갖는다. */}
     <div className="flex flex-wrap items-center gap-2 mb-3">
       <input
