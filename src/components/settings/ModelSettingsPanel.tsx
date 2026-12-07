@@ -1,6 +1,7 @@
 "use client";
 import React, { useEffect, useState, useCallback, useMemo } from "react";
 import { api } from "@/lib/api";
+import { agyDisplayName } from "@/lib/agyModelDisplay";
 
 /* ─── Types ─────────────────────────────────────────── */
 
@@ -164,7 +165,7 @@ function RoutingTab() {
           notes: p.notes || "",
         }));
       await (api as any).updateModelRoutingPreferences(updates);
-      flash(`기본 모델 변경: ${pref.display_name || pref.model_id}`);
+      flash(`기본 모델 변경: ${agyDisplayName(pref.provider, pref.model_id, pref.display_name)}`);
       load();
     } catch {
       flash("기본 모델 변경 실패");
@@ -235,7 +236,7 @@ function RoutingTab() {
                           {defaultItem ? (
                             <span className="font-mono text-xs px-2 py-0.5 rounded" style={{
                               background: "rgba(59,130,246,0.15)", color: "#60a5fa",
-                            }}>⭐ {defaultItem.display_name || defaultItem.model_id}</span>
+                            }}>⭐ {agyDisplayName(defaultItem.provider, defaultItem.model_id, defaultItem.display_name)}</span>
                           ) : (
                             <span className="text-xs" style={{ color: "var(--text-secondary)" }}>미설정</span>
                           )}
@@ -266,7 +267,7 @@ function RoutingTab() {
                             }}>{item.provider}</span>
                           </td>
                           <td colSpan={2} style={{ padding: "6px 12px", fontFamily: "monospace", fontSize: 11, color: "var(--text-primary)" }}>
-                            {item.display_name || item.model_id}
+                            {agyDisplayName(item.provider, item.model_id, item.display_name)}
                             <span style={{ marginLeft: 8, fontSize: 10, color: "var(--text-secondary)" }}>#{item.display_order}</span>
                             {!item.is_enabled && item.notes?.includes("후보") && (
                               <span className="ml-2 rounded px-1.5 py-0.5" style={{ fontFamily: "inherit", fontSize: 10, background: "rgba(245,158,11,0.14)", color: "var(--warning)" }}>

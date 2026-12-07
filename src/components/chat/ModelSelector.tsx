@@ -1,5 +1,7 @@
 "use client";
 
+import { agyDisplayName, groupAgyModels } from "@/lib/agyModelDisplay";
+
 import { Fragment, useEffect, useState } from "react";
 import { api, type AutoRouting } from "@/lib/api";
 import { useModelLatestPreference } from "@/components/ModelLatestToggle";
@@ -116,7 +118,7 @@ function useAutoRouting() {
 
 function autoLabel(routing?: AutoRouting) {
   const model = routing?.default_model;
-  return model ? `자동 · ${model.display_name || model.model_id}` : "자동";
+  return model ? `자동 · ${agyDisplayName(model.provider, model.model_id, model.display_name)}` : "자동";
 }
 
 function intentDescription(routing?: AutoRouting) {
@@ -148,16 +150,25 @@ function useRegistryGroups(autoRefresh: boolean, value: string, defaultModel?: A
   const [showPrevious] = useModelLatestPreference();
   const currentModels = [value, ...(defaultModel ? [`${defaultModel.provider}:${defaultModel.model_id}`] : [])];
   const { visible } = buildLatestRegistryOptions(rows, { showPrevious, currentModels, preferences: preferences ?? undefined });
-  const options = applyPreferences(visible, preferences, value);
+  const hasLegacyAgySelection = !value.includes(":") && visible.filter((option) => option.model_id === value).length === 1;
+  const available = applyPreferences(visible.map((option) =>
+    hasLegacyAgySelection && option.provider === "antigravity" && option.model_id === value
+      ? { ...option, value } : option,
+  ), preferences, value);
   const { automatic, mine, others } = preferences?.length
-    ? orderChatModels(options, (option) => ({ ...option, display_name: option.label }))
+    ? orderChatModels(available, (option) => ({ ...option, display_name: option.label }))
     : {
-        automatic: options.filter((option) => isAutomaticChatModel(option.model_id)),
+        automatic: available.filter((option) => isAutomaticChatModel(option.model_id)),
         mine: [],
-        others: options.filter((option) => !isAutomaticChatModel(option.model_id)),
+        others: available.filter((option) => !isAutomaticChatModel(option.model_id)),
       };
+  const options = groupAgyModels([...automatic, ...mine, ...others], (option) => ({
+    ...option, selected: option.value === value,
+  }));
+  const shown = new Set(options);
   return {
-    options, automatic, mine, groups: groupChatModelsByProvider(others),
+    options, automatic, mine: mine.filter((option) => shown.has(option)),
+    groups: groupChatModelsByProvider(others.filter((option) => shown.has(option))),
     status, retry,
   };
 }

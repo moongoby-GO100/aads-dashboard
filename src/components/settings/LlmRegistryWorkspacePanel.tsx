@@ -1,5 +1,7 @@
 "use client";
 
+import { agyDisplayName, groupAgyModels } from "@/lib/agyModelDisplay";
+
 import { useCallback, useEffect, useMemo, useState } from "react";
 
 import { type RegistryOrderModel } from "@/lib/modelRegistryOrder";
@@ -601,9 +603,11 @@ export default function LlmRegistryWorkspacePanel() {
                       {(modelLists[provider.provider]?.models || []).length === 0 ? (
                         <span className="text-xs" style={{ color: "var(--text-secondary)" }}>표시할 실행 가능 모델이 없습니다.</span>
                       ) : (
-                        (modelLists[provider.provider]?.models || []).map((model) => (
+                        groupAgyModels(modelLists[provider.provider]?.models || [], (model) => ({
+                          provider: provider.provider, modelId: model.model_id,
+                        })).map((model) => (
                           <div key={model.model_id} className="min-w-0 max-w-full break-words px-3 py-2 rounded-lg text-xs" style={{ background: "var(--bg-hover)", border: "1px solid var(--border)" }}>
-                            <div className="font-semibold" style={{ color: "var(--text-primary)" }}>{model.display_name || model.model_id}</div>
+                            <div className="font-semibold" style={{ color: "var(--text-primary)" }}>{agyDisplayName(provider.provider, model.model_id, model.display_name)}</div>
                             <ModelActivationStatus model={model} />
                             <div style={{ color: "var(--text-secondary)" }}>{formatCostLabel(model)}</div>
                             <ModelReleaseDate model={model} />
