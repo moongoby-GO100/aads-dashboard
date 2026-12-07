@@ -2,6 +2,7 @@ import type { ReactElement, ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ChatApiError } from "@/app/chat/api";
 import SessionAutoApproveCard from "./SessionAutoApproveCard";
+import AutoApproveExpiredCard from "./AutoApproveExpiredCard";
 import { registerAutoApprovalHistoryTests } from "./AutoApprovalHistoryView.test";
 
 type HookScope = {
@@ -68,10 +69,10 @@ vi.mock("react", async importOriginal => ({
 
 vi.mock("@/app/chat/api", async importOriginal => ({
   ...await importOriginal<typeof import("@/app/chat/api")>(),
-  chatApi: (path: string, options?: RequestInit) => {
+  chatApi: (path: string, options?: RequestInit, apiOptions?: unknown) => {
     if (path.endsWith("/work-patrol")) return requests.patrol(path, options);
     if (path.includes("/auto-approvals?")) return requests.history(path, options);
-    return requests.policy(path, options);
+    return apiOptions ? requests.policy(path, options, apiOptions) : requests.policy(path, options);
   },
 }));
 
@@ -609,5 +610,67 @@ describe("세션 자동승인 설정 카드", () => {
     await flush();
     expect(request).toHaveBeenNthCalledWith(4, policyPath, expect.objectContaining({ cache: "no-store" }));
     expect(card.text()).toContain("켜짐");
+  });
+});
+
+
+describe("자동승인 종료 안내", () => {
+  function expired() {
+    return mountComponent(() => AutoApproveExpiredCard({
+      sessionId: "session-1", createdAt: "2026-12-07T00:00:00Z",
+      metadata: { kind: "auto_approve_expired", previous_policy: { hours: 8, max_count: 50 } },
+      onOpenSettings: openSettings,
+    }));
+  }
+  const openSettings = vi.fn();
+  it("종료 시각과 직전 설정 및 설정 창 버튼을 표시한다", () => {
+    const card = expired();
+    expect(card.text()).toContain("자동승인이 꺼졌습니다(만료/횟수 소진)");
+    expect(card.text()).toContain("09:00 KST");
+    expect(card.text()).toContain("8시간 · 50회");
+    card.click("설정 바꿔 켜기");
+    expect(openSettings).toHaveBeenCalled();
+  });
+  it("갱신 성공을 즉시 표시한다", async () => {
+    request.mockResolvedValueOnce({ expires_at: "2026-12-07T08:00:00Z" });
+    const card = expired();
+    card.click("같은 설정으로 다시 켜기");
+    await flush();
+    expect(request).toHaveBeenCalledWith(`${policyPath}/renew`, { method: "POST" }, { softAuth: true });
+    expect(card.text()).toContain("다시 켜짐 · 만료");
+    expect(card.text()).toContain("17:00 KST");
+  });
+  it("이미 켜진 상태를 표시한다", async () => {
+    request.mockResolvedValueOnce({ already_enabled: true });
+    const card = expired();
+    card.click("같은 설정으로 다시 켜기");
+    await flush();
+    expect(card.text()).toContain("이미 켜져 있음");
+  });
+  it("권한 또는 연결 오류 후 다시 시도한다", async () => {
+    request.mockRejectedValueOnce(new ChatApiError(403, "forbidden")).mockResolvedValueOnce({ expires_at: "2026-12-07T08:00:00Z" });
+    const card = expired();
+    card.click("같은 설정으로 다시 켜기");
+    await flush();
+    expect(card.text()).toContain("권한이 없습니다");
+    card.click("다시 시도");
+    await flush();
+    expect(card.text()).toContain("다시 켜짐");
+  });
+  it("연결 오류를 표시하고 재시도를 제공한다", async () => {
+    request.mockRejectedValueOnce(new Error("network"));
+    const card = expired();
+    card.click("같은 설정으로 다시 켜기");
+    await flush();
+    expect(card.text()).toContain("연결을 확인");
+    expect(card.button("다시 시도")).toBeTruthy();
+  });
+  it("404에서는 기존 자동승인 창만 연다", async () => {
+    request.mockRejectedValueOnce(new ChatApiError(404, "not found"));
+    const card = expired();
+    card.click("같은 설정으로 다시 켜기");
+    await flush();
+    expect(card.button("자동승인 창 열기")).toBeTruthy();
+    expect(card.text()).not.toContain("같은 설정으로 다시 켜기");
   });
 });

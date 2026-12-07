@@ -12,6 +12,7 @@ import ChatSidebar from "./ChatSidebar";
 import SessionEffortControl from "./SessionEffortControl";
 import { agyDisplayName, groupAgyModels } from "@/lib/agyModelDisplay";
 import SessionAutoApproveCard from "@/components/chat/SessionAutoApproveCard";
+import AutoApproveExpiredCard from "@/components/chat/AutoApproveExpiredCard";
 import InterruptReceiptCard from "./InterruptReceiptCard";
 import { useInterruptLifecycle } from "./useInterruptLifecycle";
 import type { InterruptLifecycleItem } from "@/lib/chat/interruptLifecycle";
@@ -4427,6 +4428,7 @@ const MessageItem = memo(function MessageItem({
 export default function ChatPage() {
   // ── Theme / layout ──
   const [theme, setTheme] = useState<Theme>("dark");
+  const [autoApproveOpenSignal, setAutoApproveOpenSignal] = useState(0);
   const [leftOpen, setLeftOpen] = useState(true);
   // Open at the compact 420px artifact view shown in the reference UI.
   // This intentionally does not restore a previously expanded panel on reload.
@@ -11617,6 +11619,7 @@ export default function ChatPage() {
         // 50자 이하 어시스턴트를 잡아내는데, "🚀 [Pipeline Runner] 배포 시작:
         // runner-a553c01f"(42자) 같은 핵심 진행이 그 선 아래에 있다. 아래에서
         // 연속 구간을 한 줄로 접으므로 잡음이 되지 않는다.
+        if (m.metadata?.kind === "auto_approve_expired") return true;
         if (isRunnerChatMessage(m)) return true;
         if (isHiddenSystemChatMessage(m)) return false;
         if (m.intent === "recovered_interrupt") {
@@ -11639,11 +11642,16 @@ export default function ChatPage() {
     let i = 0;
     while (i < sorted.length) {
       const msg = sorted[i];
+      if (msg.metadata?.kind === "auto_approve_expired") {
+        display.push({ msg, idx: i });
+        i++;
+        continue;
+      }
       if (msg.role === "user" && !msg.content?.includes("[시스템]")) {
         const baseContent = msg.content || "";
         let j = i + 1;
         while (j < sorted.length &&
-          sorted[j].role === "user" &&
+          sorted[j].role === "user" && sorted[j].metadata?.kind !== "auto_approve_expired" &&
           (sorted[j].content === baseContent ||
            (baseContent.length > 0 && sorted[j].content?.startsWith(baseContent)))) {
           j++;
@@ -11659,7 +11667,7 @@ export default function ChatPage() {
       // 로그로 덮인다.
       if (isRunnerChatMessage(msg)) {
         let j = i + 1;
-        while (j < sorted.length && isRunnerChatMessage(sorted[j])) j++;
+        while (j < sorted.length && sorted[j].metadata?.kind !== "auto_approve_expired" && isRunnerChatMessage(sorted[j])) j++;
         display.push({ msg, idx: i, hiddenMsgs: sorted.slice(i + 1, j), runnerGroup: true });
         i = j;
         continue;
@@ -11671,7 +11679,7 @@ export default function ChatPage() {
           isLocalTransientMessage(item) ||
           isShortInterruptionPlaceholder(item);
         let j = i + 1;
-        while (j < sorted.length && sorted[j].role === "assistant") {
+        while (j < sorted.length && sorted[j].role === "assistant" && sorted[j].metadata?.kind !== "auto_approve_expired") {
           const next = sorted[j];
           const nextContent = normalizedMessageContent(next);
           const sameExecutionDraft =
@@ -12842,7 +12850,7 @@ export default function ChatPage() {
           </select>
 
           <SessionEffortControl sessionId={activeSession?.id ?? null} completion={activeSession ? effortCompletion[activeSession.id] || 0 : 0} />
-          {activeSession && <SessionAutoApproveCard key={activeSession.id} sessionId={activeSession.id} onOpenHistory={panelMode ? undefined : () => {
+          {activeSession && <SessionAutoApproveCard key={activeSession.id} sessionId={activeSession.id} openSignal={autoApproveOpenSignal} onOpenHistory={panelMode ? undefined : () => {
             setArtifactTab("auto_approvals");
             setSelectedArtifactIdx(0);
             if (screenSize !== "desktop") setMobileOverlay("artifact");
@@ -13344,6 +13352,7 @@ export default function ChatPage() {
             const historyActionsLocked = !chatCapabilities.canReplaceResponse;
             const activeDraftId = activeStreamingMessageId(messages, activeSession?.id, currentExecutionIdRef.current);
             return display.map(({ msg, idx, hiddenMsgs, runnerGroup }) => {
+              if (msg.metadata?.kind === "auto_approve_expired") return <AutoApproveExpiredCard key={msg.render_key || msg.id || idx} sessionId={msg.session_id} metadata={msg.metadata} createdAt={msg.created_at} onOpenSettings={() => setAutoApproveOpenSignal(value => value + 1)} />;
               const isExpanded = expandedDupeGroups.has(msg.id);
               // 러너 진행은 한 줄로 접는다. 접지 않고 다 펼치면 대화가 러너
               // 로그로 덮이고, 아예 감추면 러너가 32분을 일하는 동안 화면이

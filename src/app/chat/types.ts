@@ -32,6 +32,7 @@ export interface ChatMessage {
   session_id: string;
   execution_id?: string | null;
   role: "user" | "assistant" | "system";
+  metadata?: Record<string, unknown> | null;
   content: string;
   content_length?: number;
   is_truncated?: boolean;

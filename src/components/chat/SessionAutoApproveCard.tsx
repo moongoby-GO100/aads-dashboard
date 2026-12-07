@@ -97,13 +97,15 @@ const control: CSSProperties = {
 const row: CSSProperties = { display: "flex", flexWrap: "wrap", gap: 8, alignItems: "center" };
 const checkLabel: CSSProperties = { ...row, minHeight: 44 };
 const group: CSSProperties = { margin: 0, padding: 0, border: 0, minWidth: 0 };
-export default function SessionAutoApproveCard({ sessionId, onOpenHistory }: {
+export default function SessionAutoApproveCard({ sessionId, onOpenHistory, openSignal = 0 }: {
   sessionId: string;
   onOpenHistory?: () => void;
+  openSignal?: number;
 }) {
   const headingId = useId();
   const templateHintId = useId();
   const dialog = useRef<HTMLDialogElement>(null);
+  const lastOpenSignal = useRef(openSignal);
   const epoch = useRef(0);
   const request = useRef<AbortController | null>(null);
   const patrolRequest = useRef<AbortController | null>(null);
@@ -245,6 +247,18 @@ export default function SessionAutoApproveCard({ sessionId, onOpenHistory }: {
       }
     }
   }
+
+  useEffect(() => {
+    if (lastOpenSignal.current === openSignal) return;
+    lastOpenSignal.current = openSignal;
+    if (!dialog.current || dialog.current.open) return;
+    dialog.current.showModal();
+    setOpen(true);
+    void run("GET");
+    void runPatrol();
+  // The signal represents an explicit request to open the current session's dialog.
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [openSignal]);
 
   const canEdit = !!policy && !busy && !permissionNotice && failure?.method !== "GET";
   return <>
