@@ -12,17 +12,6 @@ const DEFAULT_EXCLUSIONS = [
 ] as const;
 const HOURS = [1, 8, 24] as const;
 const COUNTS = [20, 50, 100] as const;
-const TOOL_NAMES: Record<string, string> = {
-  read_file: "파일 읽기",
-  read_remote_file: "원격 파일 읽기",
-  search_code: "코드 검색",
-  list_remote_dir: "원격 디렉터리 조회",
-  git_remote_status: "Git 상태 조회",
-  web_search: "웹 검색",
-  query_database: "DB 조회",
-  query_db: "DB 조회",
-  next_step: "다음 단계",
-};
 
 type Draft = {
   hours: (typeof HOURS)[number] | null;
@@ -43,7 +32,7 @@ type Policy = {
   selectable_categories?: { key: string; label: string; risk: string }[];
   allowed_categories?: string[];
   allow_all?: boolean;
-  recent_auto_approvals: {
+  recent_auto_approvals?: {
     id: string;
     action_type: string;
     action_summary: string | null;
@@ -93,9 +82,10 @@ const control: CSSProperties = {
 const row: CSSProperties = { display: "flex", flexWrap: "wrap", gap: 8, alignItems: "center" };
 const checkLabel: CSSProperties = { ...row, minHeight: 44 };
 const group: CSSProperties = { margin: 0, padding: 0, border: 0, minWidth: 0 };
-const summary: CSSProperties = { display: "block", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" };
-
-export default function SessionAutoApproveCard({ sessionId }: { sessionId: string }) {
+export default function SessionAutoApproveCard({ sessionId, onOpenHistory }: {
+  sessionId: string;
+  onOpenHistory?: () => void;
+}) {
   const headingId = useId();
   const templateHintId = useId();
   const dialog = useRef<HTMLDialogElement>(null);
@@ -344,19 +334,12 @@ export default function SessionAutoApproveCard({ sessionId }: { sessionId: strin
           <button type="button" style={control} disabled={!canEdit} onClick={() => void run("PUT")}>{enabled ? "갱신" : "켜기"}</button>
           <button type="button" style={control} disabled={!canEdit || !enabled} onClick={() => void run("DELETE")}>즉시 해제</button>
         </div>
-        <div>
-          <h3 style={{ fontWeight: 700 }}>최근 자동승인</h3>
-          {policy && (policy.recent_auto_approvals.length === 0 ? <p>최근 기록이 없습니다.</p> :
-            <ul style={{ display: "grid", gap: 8, padding: 0, marginTop: 6, listStyle: "none" }}>
-              {policy.recent_auto_approvals.slice(0, 10).map(item => <li key={item.id}>
-                <div style={row}>
-                  <time dateTime={item.decided_at ?? undefined}>{formatKst(item.decided_at)}</time>
-                  <strong>{Object.hasOwn(TOOL_NAMES, item.action_type) ? TOOL_NAMES[item.action_type] : "기타 도구"}</strong>
-                </div>
-                <span style={summary} title={item.action_summary ?? undefined}>{item.action_summary || "—"}</span>
-              </li>)}
-            </ul>)}
-        </div>
+        {onOpenHistory && <div style={row}>
+          <button type="button" style={control} onClick={() => {
+            dialog.current?.close();
+            onOpenHistory();
+          }}>자동승인 내역 보기</button>
+        </div>}
       </section>
     </dialog>
   </>;

@@ -4,6 +4,7 @@ import { groupCanonicalDocuments, sortCanonicalGroupsForReview, canonicalRevisio
 import React, { memo, useRef, useCallback, useState, useEffect } from "react";
 import type { Artifact, ArtifactMode, ArtifactTab, ScreenSize, ChatSession, ChatMessage } from "./types";
 import ArtifactTaskMonitor from "@/components/chat/ArtifactTaskMonitor";
+import AutoApprovalHistoryView from "@/components/chat/AutoApprovalHistoryView";
 import RunnerHostStatus from "./RunnerHostStatus";
 import BrowserArtifactView from "@/components/chat/BrowserArtifactView";
 import TaskCard from "@/components/tasks/TaskCard";
@@ -1544,6 +1545,7 @@ const ChatArtifactPanel = memo(function ChatArtifactPanel(props: ChatArtifactPan
   }, [artifactMode, desktopPanelWidthPx, screenSize]);
 
   const tabBarRef = useRef<HTMLDivElement>(null);
+  const historyTabRef = useRef<HTMLButtonElement>(null);
   useEffect(() => {
     const el = tabBarRef.current;
     if (!el) return;
@@ -1554,6 +1556,12 @@ const ChatArtifactPanel = memo(function ChatArtifactPanel(props: ChatArtifactPan
     return () => ro.disconnect();
   }, []);
   const showTabLabel = tabBarWidth >= 320;
+  const wrapArtifactTabs = screenSize === "mobile";
+  useEffect(() => {
+    if (artifactTab === "auto_approvals" && !wrapArtifactTabs) {
+      historyTabRef.current?.scrollIntoView({ block: "nearest", inline: "nearest" });
+    }
+  }, [artifactTab, artifactMode, showArtifactPanel, wrapArtifactTabs]);
   const desktopPanelWidth =
     artifactMode === "mini" || artifactMode === "hidden"
       ? "48px"
@@ -1722,20 +1730,20 @@ const ChatArtifactPanel = memo(function ChatArtifactPanel(props: ChatArtifactPan
             </div>
 
             {/* Artifact tabs */}
-            <div style={{ display: "flex", alignItems: "stretch", borderBottom: "1px solid var(--ct-border)" }}>
+            <div style={{ display: "flex", alignItems: "stretch", borderBottom: "1px solid var(--ct-border)", ...(wrapArtifactTabs ? { flexShrink: 0 } : {}) }}>
               {/* 좌측 화살표 */}
               <button
                 onClick={() => tabBarRef.current?.scrollBy({ left: -100, behavior: "smooth" })}
-                style={{ flexShrink: 0, width: 28, border: "none", background: "linear-gradient(to right, var(--ct-bg, #1a1a2e) 70%, transparent)", color: "var(--ct-accent)", cursor: "pointer", fontSize: 13, display: "flex", alignItems: "center", justifyContent: "center", opacity: 0.8 }}
+                style={{ flexShrink: 0, width: 28, border: "none", background: "linear-gradient(to right, var(--ct-bg, #1a1a2e) 70%, transparent)", color: "var(--ct-accent)", cursor: "pointer", fontSize: 13, display: wrapArtifactTabs ? "none" : "flex", alignItems: "center", justifyContent: "center", opacity: 0.8 }}
               title="← 스크롤">◀</button>
               <div
                 ref={tabBarRef}
                 className="hide-scrollbar"
-                onWheel={(e) => { e.preventDefault(); tabBarRef.current?.scrollBy({ left: e.deltaY > 0 ? 80 : -80, behavior: "smooth" }); }}
+                onWheel={wrapArtifactTabs ? undefined : (e) => { e.preventDefault(); tabBarRef.current?.scrollBy({ left: e.deltaY > 0 ? 80 : -80, behavior: "smooth" }); }}
                 style={{
                   display: "flex",
                   padding: "0 4px",
-                  overflowX: "auto",
+                  ...(wrapArtifactTabs ? { flexWrap: "wrap", minWidth: 0 } : { overflowX: "auto" }),
                   flex: 1,
                 }}
               >
@@ -1752,15 +1760,17 @@ const ChatArtifactPanel = memo(function ChatArtifactPanel(props: ChatArtifactPan
                     { key: "html_preview" as ArtifactTab, icon: "🖼️", label: "미리보기" },
                     { key: "chart" as ArtifactTab, icon: "📊", label: "차트" },
                     { key: "tasks" as ArtifactTab, icon: "⚡", label: "작업" },
+                    { key: "auto_approvals" as ArtifactTab, icon: "✅", label: "자동승인 내역" },
                     { key: "browser" as ArtifactTab, icon: "🌐", label: "브라우저" },
                   ]
                 ).filter((tab) => {
                   if (tab.key === "files") return true;
-                  if (tab.key === "tasks" || tab.key === "browser" || tab.key === "log" || tab.key === "deploy" || tab.key === "agenda" || tab.key === "directive") return true;
+                  if (tab.key === "tasks" || tab.key === "auto_approvals" || tab.key === "browser" || tab.key === "log" || tab.key === "deploy" || tab.key === "agenda" || tab.key === "directive") return true;
                   return artifactTab === tab.key || (artifactCounts[tab.key] ?? 0) > 0;
                 }).map((tab) => (
                   <button
                     key={tab.key}
+                    ref={tab.key === "auto_approvals" ? historyTabRef : undefined}
                     onClick={() => { setArtifactTab(tab.key); setSelectedArtifactIdx(0); }}
                     style={{
                       padding: "8px 10px",
@@ -1774,10 +1784,11 @@ const ChatArtifactPanel = memo(function ChatArtifactPanel(props: ChatArtifactPan
                         artifactTab === tab.key
                           ? "2px solid var(--ct-accent)"
                           : "2px solid transparent",
-                      whiteSpace: "nowrap",
+                      whiteSpace: wrapArtifactTabs ? "normal" : "nowrap",
+                      ...(wrapArtifactTabs || tab.key === "auto_approvals" ? { minWidth: 44, minHeight: 44 } : {}),
                     }}
                   >
-                    {tab.icon}{showTabLabel ? ` ${tab.label}` : ""}
+                    {tab.icon}{showTabLabel || tab.key === "auto_approvals" ? ` ${tab.label}` : ""}
                     {tab.key !== "tasks" && tab.key !== "log" && tab.key !== "agenda" && artifactCounts[tab.key] > 0 && (
                       <span style={{
                         marginLeft: '3px',
@@ -1808,12 +1819,12 @@ const ChatArtifactPanel = memo(function ChatArtifactPanel(props: ChatArtifactPan
               {/* 우측 화살표 */}
               <button
                 onClick={() => tabBarRef.current?.scrollBy({ left: 100, behavior: "smooth" })}
-                style={{ flexShrink: 0, width: 28, border: "none", background: "linear-gradient(to left, var(--ct-bg, #1a1a2e) 70%, transparent)", color: "var(--ct-accent)", cursor: "pointer", fontSize: 13, display: "flex", alignItems: "center", justifyContent: "center", opacity: 0.8 }}
+                style={{ flexShrink: 0, width: 28, border: "none", background: "linear-gradient(to left, var(--ct-bg, #1a1a2e) 70%, transparent)", color: "var(--ct-accent)", cursor: "pointer", fontSize: 13, display: wrapArtifactTabs ? "none" : "flex", alignItems: "center", justifyContent: "center", opacity: 0.8 }}
               title="→ 스크롤">▶</button>
             </div>
 
             {/* 검색/필터 영역 */}
-            {artifactTab !== "tasks" && artifactTab !== "browser" && artifactTab !== "log" && artifactTab !== "agenda" && artifactTab !== "dialog" && artifactTab !== "directive" && (
+            {artifactTab !== "tasks" && artifactTab !== "auto_approvals" && artifactTab !== "browser" && artifactTab !== "log" && artifactTab !== "agenda" && artifactTab !== "dialog" && artifactTab !== "directive" && (
               <div style={{
                 padding: "6px 10px",
                 borderBottom: "1px solid var(--ct-border)",
@@ -1975,6 +1986,10 @@ const ChatArtifactPanel = memo(function ChatArtifactPanel(props: ChatArtifactPan
                   <RunnerHostStatus emphasis="running" />
                   <ArtifactTaskMonitor sessionId={activeSession?.id} />
                 </div>
+              ) : artifactTab === "auto_approvals" ? (
+                activeSession?.id
+                  ? <AutoApprovalHistoryView sessionId={activeSession.id} />
+                  : <p>자동승인 내역을 볼 세션을 선택하세요.</p>
               ) : artifactTab === "browser" ? (
                 <BrowserArtifactView sessionId={activeSession?.id || sessionId} />
               ) : artifactTab === "deploy" ? (
@@ -3233,6 +3248,7 @@ const ChatArtifactPanel = memo(function ChatArtifactPanel(props: ChatArtifactPan
                 { key: "html_preview" as ArtifactTab, icon: "🖼️", label: "미리보기" },
                 { key: "chart" as ArtifactTab, icon: "📊", label: "차트" },
                 { key: "tasks" as ArtifactTab, icon: "⚡", label: "작업" },
+                { key: "auto_approvals" as ArtifactTab, icon: "✅", label: "자동승인 내역" },
                 { key: "browser" as ArtifactTab, icon: "🌐", label: "브라우저" },
               ]
             ).map((tab) => (
@@ -3241,8 +3257,8 @@ const ChatArtifactPanel = memo(function ChatArtifactPanel(props: ChatArtifactPan
                 onClick={() => { setArtifactTab(tab.key); setArtifactMode("full"); setSelectedArtifactIdx(0); }}
                 title={tab.label}
                 style={{
-                  width: "36px",
-                  height: "36px",
+                  width: tab.key === "auto_approvals" ? "44px" : "36px",
+                  height: tab.key === "auto_approvals" ? "44px" : "36px",
                   fontSize: "16px",
                   background:
                     artifactTab === tab.key ? "var(--ct-accent)" : "var(--ct-hover)",

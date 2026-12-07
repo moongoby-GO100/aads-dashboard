@@ -12842,7 +12842,12 @@ export default function ChatPage() {
           </select>
 
           <SessionEffortControl sessionId={activeSession?.id ?? null} completion={activeSession ? effortCompletion[activeSession.id] || 0 : 0} />
-          {activeSession && <SessionAutoApproveCard key={activeSession.id} sessionId={activeSession.id} />}
+          {activeSession && <SessionAutoApproveCard key={activeSession.id} sessionId={activeSession.id} onOpenHistory={panelMode ? undefined : () => {
+            setArtifactTab("auto_approvals");
+            setSelectedArtifactIdx(0);
+            if (screenSize !== "desktop") setMobileOverlay("artifact");
+            else setArtifactMode("full");
+          }} />}
 
           {modelSaveState?.status === "saving" && <span role="status">모델 저장 중 · 완료 후 전송할 수 있습니다.</span>}
           {modelSaveState?.status === "error" && <span role="alert">

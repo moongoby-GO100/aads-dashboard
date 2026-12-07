@@ -2,14 +2,20 @@ import type { ReactElement, ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ChatApiError } from "@/app/chat/api";
 import SessionAutoApproveCard from "./SessionAutoApproveCard";
+import { registerAutoApprovalHistoryTests } from "./AutoApprovalHistoryView.test";
 
 type HookScope = {
   slots: unknown[];
   position: number;
   cleanups: (() => void)[];
+  effects?: (() => void)[];
 };
 const hooks = vi.hoisted(() => ({ current: null as HookScope | null }));
-const requests = vi.hoisted(() => ({ policy: vi.fn(), patrol: vi.fn() }));
+const requests = vi.hoisted(() => ({ policy: vi.fn(), patrol: vi.fn(), history: vi.fn() }));
+
+function sameDependencies(previous: readonly unknown[], next: readonly unknown[]) {
+  return previous.length === next.length && previous.every((value, index) => Object.is(value, next[index]));
+}
 
 vi.mock("react", async importOriginal => ({
   ...await importOriginal<typeof import("react")>(),
@@ -37,13 +43,36 @@ vi.mock("react", async importOriginal => ({
       scope.cleanups.push(effect());
     }
   },
-  useEffect: () => {},
+  useCallback: <T,>(callback: T, dependencies: readonly unknown[]) => {
+    const scope = hooks.current!;
+    const index = scope.position++;
+    const previous = scope.slots[index] as { callback: T; dependencies: readonly unknown[] } | undefined;
+    if (previous && sameDependencies(previous.dependencies, dependencies)) return previous.callback;
+    scope.slots[index] = { callback, dependencies };
+    return callback;
+  },
+  useEffect: (effect: () => void | (() => void), dependencies: readonly unknown[]) => {
+    const scope = hooks.current!;
+    if (!scope.effects) return;
+    const index = scope.position++;
+    const previous = scope.slots[index] as { dependencies: readonly unknown[]; cleanup?: () => void } | undefined;
+    if (previous && sameDependencies(previous.dependencies, dependencies)) return;
+    const current: typeof previous = { dependencies };
+    scope.slots[index] = current;
+    scope.effects.push(() => {
+      previous?.cleanup?.();
+      current.cleanup = effect() || undefined;
+    });
+  },
 }));
 
 vi.mock("@/app/chat/api", async importOriginal => ({
   ...await importOriginal<typeof import("@/app/chat/api")>(),
-  chatApi: (path: string, options?: RequestInit) => path.endsWith("/work-patrol")
-    ? requests.patrol(path, options) : requests.policy(path, options),
+  chatApi: (path: string, options?: RequestInit) => {
+    if (path.endsWith("/work-patrol")) return requests.patrol(path, options);
+    if (path.includes("/auto-approvals?")) return requests.history(path, options);
+    return requests.policy(path, options);
+  },
 }));
 
 type Element = ReactElement<{
@@ -71,14 +100,16 @@ function content(node: ReactNode): string {
   return typeof node === "string" || typeof node === "number" ? String(node) : "";
 }
 
-function mount(sessionId = "session-1") {
-  // Each session is mounted with its own React key in ChatPage.
-  const scope: HookScope = { slots: [], position: 0, cleanups: [] };
+function mountComponent(component: () => ReactNode, runEffects = false) {
+  const scope: HookScope = { slots: [], position: 0, cleanups: [], effects: runEffects ? [] : undefined };
   function render() {
     hooks.current = scope;
     scope.position = 0;
-    return elements(SessionAutoApproveCard({ sessionId }));
+    const tree = elements(component());
+    scope.effects?.splice(0).forEach(effect => effect());
+    return tree;
   }
+  if (runEffects) render();
   const button = (name: string) => render().find(item => item.type === "button" && content(item.props.children) === name)!;
   return {
     render,
@@ -86,10 +117,16 @@ function mount(sessionId = "session-1") {
     click(name: string) {
       const { disabled, onClick } = button(name).props;
       if (!disabled) onClick?.();
+      if (runEffects) render();
     },
     text() { return content(render()[0]); },
     unmount() { scope.cleanups.forEach(cleanup => cleanup()); },
   };
+}
+
+function mount(sessionId = "session-1", onOpenHistory?: () => void) {
+  // Each session is mounted with its own React key in ChatPage.
+  return mountComponent(() => SessionAutoApproveCard({ sessionId, onOpenHistory }));
 }
 
 function deferred<T>() {
@@ -123,6 +160,9 @@ beforeEach(() => {
 });
 
 afterEach(() => vi.unstubAllGlobals());
+
+// Vitest lists individual test entry points. Register the history suite from this listed file.
+registerAutoApprovalHistoryTests(component => mountComponent(component, true), requests.history);
 
 describe("세션 자동승인 설정 카드", () => {
   it("정책이 꺼져 있어도 순찰 초기 상태와 KST 시각을 표시하고 즉시 끈다", async () => {
@@ -435,7 +475,7 @@ describe("세션 자동승인 설정 카드", () => {
     expect(second.text()).toContain("꺼짐");
   });
 
-  it("만료와 최근 자동승인 시각을 KST로 표기하며 이력은 10건까지 보여준다", async () => {
+  it("만료 시각은 KST로 표시하고 최근 기록 대신 내역 보기 버튼을 제공한다", async () => {
     request.mockResolvedValueOnce({
       ...on,
       recent_auto_approvals: Array.from({ length: 11 }, (_, i) => ({
@@ -443,16 +483,19 @@ describe("세션 자동승인 설정 카드", () => {
         decided_at: "2026-12-04T15:05:00Z",
       })),
     });
-    const card = mount();
+    const onOpenHistory = vi.fn();
+    const card = mount("session-1", onOpenHistory);
     card.click("자동승인");
     await flush();
     const times = card.render().filter(item => item.type === "time");
-    expect(times).toHaveLength(11);
+    expect(times).toHaveLength(1);
     expect(content(times[0])).toMatch(/12\. 04\..*20:30 KST/);
-    expect(content(times[1])).toMatch(/12\. 05\..*00:05 KST/);
     expect(card.text()).toContain("남은 시간 07:30");
-    expect(card.text()).toContain("코드 검색요약 9");
-    expect(card.text()).not.toContain("요약 10");
+    expect(card.text()).not.toContain("최근 자동승인");
+    expect(card.text()).not.toContain("요약 0");
+    card.click("자동승인 내역 보기");
+    expect(onOpenHistory).toHaveBeenCalledOnce();
+    expect(mount().button("자동승인 내역 보기")).toBeUndefined();
   });
 
   it("조회 5xx 오류를 재시도할 수 있다", async () => {
