@@ -10,6 +10,13 @@ const DEFAULT_EXCLUSIONS = [
   ["cost_over_5", "$5 초과 비용"],
   ["external_send", "외부 발송"],
 ] as const;
+const MANUAL_CATEGORIES = [
+  { key: "critical_risk", label: "최고위험 작업" },
+  { key: "live_trading_order", label: "실매매 주문·자금·규칙" },
+  { key: "destructive_delete", label: "삭제·force push" },
+  { key: "credentials", label: "비밀번호·자격증명" },
+  { key: "approval_gate_change", label: "승인 게이트 자체 변경" },
+];
 const HOURS = [1, 8, 24] as const;
 const COUNTS = [20, 50, 100] as const;
 
@@ -18,6 +25,8 @@ type Draft = {
   maxCount: (typeof COUNTS)[number] | null;
   excludeRead: boolean;
   allowed: string[];
+  allowAny: boolean;
+  allowedManual: string[];
 };
 type Policy = {
   enabled: boolean;
@@ -32,6 +41,10 @@ type Policy = {
   selectable_categories?: { key: string; label: string; risk: string }[];
   allowed_categories?: string[];
   allow_all?: boolean;
+  supports_allow_any?: boolean;
+  allow_any?: boolean;
+  always_manual_categories?: { key: string; label: string }[];
+  allowed_always_manual?: string[];
   recent_auto_approvals?: {
     id: string;
     action_type: string;
@@ -43,8 +56,8 @@ type Method = "GET" | "PUT" | "DELETE";
 type Failure = { method: Method; message: string; retry: boolean };
 type WorkPatrol = { enabled: boolean; global_enabled: boolean; last_patrol_at: string | null };
 
-const READ_PRESET: Draft = { hours: 8, maxCount: 50, excludeRead: false, allowed: [] };
-const INITIAL_DRAFT: Draft = { hours: 1, maxCount: 20, excludeRead: false, allowed: [] };
+const READ_PRESET: Draft = { hours: 8, maxCount: 50, excludeRead: false, allowed: [], allowAny: false, allowedManual: [] };
+const INITIAL_DRAFT: Draft = { hours: 1, maxCount: 20, excludeRead: false, allowed: [], allowAny: false, allowedManual: [] };
 const TEMPLATE_HINT = "서버 지원 예정 — 지금 켜도 해당 카드는 자동승인되지 않습니다";
 const APPROVAL_NOTICE = "허용한 항목은 위험도가 높아도 자동승인됩니다. 분류할 수 없는 작업, 실매매, 승인 게이트 변경, 삭제, 비밀번호·자격증명, 최고위험 작업은 계속 승인카드로 올라옵니다.";
 const kst = new Intl.DateTimeFormat("ko-KR", {
@@ -71,6 +84,8 @@ function draftFromPolicy(policy: Policy): Draft {
     maxCount: policy.unlimited === true ? null : COUNTS.find(count => count === policy.max_count) ?? INITIAL_DRAFT.maxCount,
     excludeRead: policy.excluded_categories.includes("read_only"),
     allowed: policy.allowed_categories ?? [],
+    allowAny: policy.supports_allow_any === true && policy.allow_any === true,
+    allowedManual: policy.supports_allow_any === true ? policy.allowed_always_manual ?? [] : [],
   };
 }
 
@@ -143,6 +158,9 @@ export default function SessionAutoApproveCard({ sessionId, onOpenHistory }: {
   const enabled = policy?.enabled === true && (policy.unlimited_time === true || seconds > 0);
   const selectable = policy?.selectable_categories;
   const supportsSelection = Array.isArray(selectable) && Array.isArray(policy?.allowed_categories) && typeof policy?.allow_all === "boolean";
+  const supportsAllowAny = policy?.supports_allow_any === true;
+  const manualCategories = policy?.always_manual_categories ?? MANUAL_CATEGORIES;
+  const needsLimits = supportsAllowAny && (draft.allowAny || draft.allowedManual.length > 0) && (draft.hours === null || draft.maxCount === null);
   const categories = supportsSelection ? selectable.map(category => category.key) : [];
   const allSelected = categories.length === 7 && categories.every(key => draft.allowed.includes(key));
   const selectedCount = categories.filter(key => draft.allowed.includes(key)).length;
@@ -161,10 +179,10 @@ export default function SessionAutoApproveCard({ sessionId, onOpenHistory }: {
   }, [open, enabled, policy?.unlimited_time]);
 
   async function run(method: Method) {
-    if (request.current || (method !== "GET" && permissionNotice)) return;
+    if (request.current || (method !== "GET" && permissionNotice) || (method === "PUT" && needsLimits)) return;
     if (method === "DELETE" && !window.confirm("이 세션의 자동승인을 즉시 해제할까요?")) return;
     if (method === "PUT" && supportsSelection && highLabels.length > 0 && !window.confirm(
-      `다음 항목의 자동승인을 허용할까요?\n${highLabels.join(", ")}\n${APPROVAL_NOTICE}`,
+      `다음 항목의 자동승인을 허용할까요?\n${highLabels.join(", ")}\n${supportsAllowAny ? "허용한 항목은 위험도가 높아도 자동승인됩니다." : APPROVAL_NOTICE}`,
     )) return;
     if (method === "PUT" && draft.hours === null && !window.confirm("직접 끌 때까지 자동승인이 유지됩니다.")) return;
     if (method === "PUT" && draft.maxCount === null && !window.confirm("만료 시간까지 횟수 제한 없이 자동승인합니다")) return;
@@ -186,6 +204,7 @@ export default function SessionAutoApproveCard({ sessionId, onOpenHistory }: {
             ...DEFAULT_EXCLUSIONS.map(([key]) => key).filter(key => !supportsSelection || !draft.allowed.includes(key)),
             ...(draft.excludeRead ? ["read_only"] : []),
           ],
+          ...(supportsAllowAny ? { allow_any: draft.allowAny, allowed_always_manual: draft.allowedManual } : {}),
           ...(supportsSelection ? { allowed_opt_in: draft.allowed.filter(key => categories.includes(key)), allow_all: allSelected } : {}),
         }) : undefined;
         await chatApi(path, { method, body, signal });
@@ -207,9 +226,17 @@ export default function SessionAutoApproveCard({ sessionId, onOpenHistory }: {
           : "이 세션의 자동승인을 해제할 권한이 없습니다.");
         return;
       }
-      const message = attempted === "PUT"
+      let detail: string | undefined;
+      if (status === 422 && error instanceof ChatApiError) {
+        try {
+          const parsed = JSON.parse(error.message.replace(/^422:\s*/, ""));
+          if (typeof parsed.detail === "string") detail = parsed.detail;
+          else if (parsed.detail) detail = JSON.stringify(parsed.detail);
+        } catch { detail = error.message.replace(/^422:\s*/, ""); }
+      }
+      const message = detail || (attempted === "PUT"
         ? "자동승인 설정을 저장하지 못했습니다."
-        : attempted === "DELETE" ? "자동승인을 해제하지 못했습니다." : "자동승인 상태를 불러오지 못했습니다.";
+        : attempted === "DELETE" ? "자동승인을 해제하지 못했습니다." : "자동승인 상태를 불러오지 못했습니다.");
       setFailure({ method: attempted, message, retry: status === undefined || status >= 500 });
     } finally {
       if (epoch.current === requestEpoch) {
@@ -258,6 +285,8 @@ export default function SessionAutoApproveCard({ sessionId, onOpenHistory }: {
               ? <span>무기한 · 무제한 — 직접 끌 때까지 유지</span>
               : <span>만료 시각 <time dateTime={policy.expires_at ?? undefined}>{formatKst(policy.expires_at)}</time></span>}
           </div>
+          {enabled && policy.allow_any && <span style={{ color: "var(--ct-warning)" }}>전부 자동승인 켜짐 </span>}
+          {enabled && (policy.allowed_always_manual?.length ?? 0) > 0 && <span style={{ color: "var(--ct-warning)" }}>항상 수동 {policy.allowed_always_manual!.length}개 허용</span>}
         </div>}
         {busy && <p role="status">자동승인 상태를 확인 중입니다.</p>}
         {permissionNotice && <p role="alert">{permissionNotice}</p>}
@@ -265,7 +294,7 @@ export default function SessionAutoApproveCard({ sessionId, onOpenHistory }: {
           <span>{failure.message}</span>
           {failure.retry && <button type="button" style={control} onClick={() => void run(failure.method)}>다시 시도</button>}
         </div>}
-        <p>{supportsSelection ? `읽기 도구와 선택한 범주의 승인 카드를 자동 승인합니다. ${APPROVAL_NOTICE}` : "읽기 도구(파일·코드·DB 조회, 웹 검색) 승인 카드만 자동 승인됩니다. 러너 제출·배포·DB 쓰기·주문·외부 발송은 항상 대표님이 직접 누릅니다."}</p>
+        <p>{supportsSelection ? `읽기 도구와 선택한 범주의 승인 카드를 자동 승인합니다. ${supportsAllowAny ? "허용한 항목은 위험도가 높아도 자동승인됩니다." : APPROVAL_NOTICE}` : "읽기 도구(파일·코드·DB 조회, 웹 검색) 승인 카드만 자동 승인됩니다. 러너 제출·배포·DB 쓰기·주문·외부 발송은 항상 대표님이 직접 누릅니다."}</p>
         <div style={row}>
           <label style={row}>시간
             <select style={control} disabled={!canEdit} value={draft.hours ?? "unlimited"} onChange={event => {
@@ -311,6 +340,29 @@ export default function SessionAutoApproveCard({ sessionId, onOpenHistory }: {
             {DEFAULT_EXCLUSIONS.some(([high]) => high === key) && draft.allowed.includes(key) && <span style={{ color: "var(--ct-warning)", border: "1px solid var(--ct-warning)", borderRadius: 5, padding: "1px 4px" }}>주의</span>}
           </label>)}
         </fieldset>}
+        <label style={checkLabel}>
+          <input type="checkbox" checked={draft.allowAny} disabled={!canEdit || !supportsAllowAny} onChange={event => {
+            const checked = event.target.checked;
+            if (checked && !window.confirm("분류되지 않은 작업까지 전부 자동승인\n되돌릴 수 없는 작업이 확인 없이 실행될 수 있습니다")) return;
+            setDraft(prev => ({ ...prev, allowAny: checked }));
+          }} />
+          분류되지 않은 작업까지 전부 자동승인
+        </label>
+        <p>도구가 지정되지 않은 다음 단계 카드, 일반 셸 명령 카드까지 자동승인합니다.</p>
+        <fieldset style={group}>
+          <legend>항상 수동 항목</legend>
+          <p>체크한 항목은 대표님이 누르지 않아도 승인됩니다. 도구 자체가 막는 작업(force push, DROP/TRUNCATE, 시크릿 경로 쓰기)은 체크해도 실행되지 않습니다.</p>
+          {manualCategories.map(({ key, label }) => <label key={key} style={checkLabel}>
+            <input type="checkbox" checked={draft.allowedManual.includes(key)} disabled={!canEdit || !supportsAllowAny} onChange={event => {
+              const checked = event.target.checked;
+              if (checked && !window.confirm(`${label}\n되돌릴 수 없는 작업이 확인 없이 실행될 수 있습니다`)) return;
+              setDraft(prev => ({ ...prev, allowedManual: checked ? [...prev.allowedManual.filter(value => value !== key), key] : prev.allowedManual.filter(value => value !== key) }));
+            }} />
+            {label} <span style={draft.allowedManual.includes(key) ? { color: "var(--ct-warning)" } : undefined}>{draft.allowedManual.includes(key) ? "주의 — 자동승인" : "수동"}</span>
+          </label>)}
+        </fieldset>
+        {!supportsAllowAny && <p>서버 지원 예정 — 릴리스 후 켤 수 있습니다</p>}
+        {needsLimits && <p role="alert">전부 자동승인과 항상 수동 항목은 시간·건수 상한이 있어야 켤 수 있습니다</p>}
         <fieldset style={group}>
           <legend>제외 항목</legend>
           {!supportsSelection && DEFAULT_EXCLUSIONS.map(([key, label]) => <label key={key} style={checkLabel}>
@@ -331,7 +383,7 @@ export default function SessionAutoApproveCard({ sessionId, onOpenHistory }: {
           <p id={templateHintId}>{TEMPLATE_HINT}</p></>}
         </div>
         <div style={row}>
-          <button type="button" style={control} disabled={!canEdit} onClick={() => void run("PUT")}>{enabled ? "갱신" : "켜기"}</button>
+          <button type="button" style={control} disabled={!canEdit || needsLimits} onClick={() => void run("PUT")}>{enabled ? "갱신" : "켜기"}</button>
           <button type="button" style={control} disabled={!canEdit || !enabled} onClick={() => void run("DELETE")}>즉시 해제</button>
         </div>
         {onOpenHistory && <div style={row}>

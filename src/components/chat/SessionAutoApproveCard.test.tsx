@@ -165,6 +165,74 @@ afterEach(() => vi.unstubAllGlobals());
 registerAutoApprovalHistoryTests(component => mountComponent(component, true), requests.history);
 
 describe("세션 자동승인 설정 카드", () => {
+  const manual = [
+    { key: "critical_risk", label: "최고위험 작업" },
+    { key: "live_trading_order", label: "실매매 주문·자금·규칙" },
+    { key: "destructive_delete", label: "삭제·force push" },
+    { key: "credentials", label: "비밀번호·자격증명" },
+    { key: "approval_gate_change", label: "승인 게이트 자체 변경" },
+  ];
+  const supported = { ...off, supports_allow_any: true, allow_any: false, always_manual_categories: manual, allowed_always_manual: [] as string[] };
+  function checkbox(card: ReturnType<typeof mount>, label: string) {
+    const item = card.render().find(element => element.type === "label" && content(element.props.children).includes(label))!;
+    return elements(item).find(element => element.type === "input")!;
+  }
+
+  it("구 서버에서는 새 체크란을 비활성화하고 새 필드를 보내지 않는다", async () => {
+    const card = mount(); card.click("자동승인"); await flush();
+    for (const label of ["분류되지 않은 작업까지 전부 자동승인", ...manual.map(item => item.label)]) {
+      expect(checkbox(card, label).props).toMatchObject({ checked: false, disabled: true });
+    }
+    expect(card.text()).toContain("서버 지원 예정 — 릴리스 후 켤 수 있습니다");
+    card.click("켜기");
+    const body = JSON.parse(request.mock.calls[1][1]!.body as string);
+    expect(body).not.toHaveProperty("allow_any");
+    expect(body).not.toHaveProperty("allowed_always_manual");
+    await flush();
+  });
+
+  it("항상 수동 항목은 확인 후 선택하고 취소하면 선택하지 않는다", async () => {
+    request.mockResolvedValue(supported); confirm.mockReturnValueOnce(false).mockReturnValueOnce(true);
+    const card = mount(); card.click("자동승인"); await flush();
+    checkbox(card, "최고위험 작업").props.onChange?.({ target: { checked: true } });
+    expect(checkbox(card, "최고위험 작업").props.checked).toBe(false);
+    expect(confirm).toHaveBeenCalledWith(expect.stringContaining("되돌릴 수 없는 작업이 확인 없이 실행될 수 있습니다"));
+    checkbox(card, "최고위험 작업").props.onChange?.({ target: { checked: true } });
+    expect(card.text()).toContain("주의 — 자동승인");
+    card.click("켜기");
+    expect(JSON.parse(request.mock.calls[1][1]!.body as string)).toMatchObject({ allow_any: false, allowed_always_manual: ["critical_risk"] });
+    await flush();
+  });
+
+  it("전부 자동승인 선택을 저장하고 상한이 없으면 저장을 차단한다", async () => {
+    request.mockResolvedValue(supported); confirm.mockReturnValue(true);
+    const card = mount(); card.click("자동승인"); await flush();
+    checkbox(card, "분류되지 않은 작업까지 전부 자동승인").props.onChange?.({ target: { checked: true } });
+    const time = card.render().find(item => item.type === "label" && content(item.props.children).startsWith("시간"))!;
+    elements(time).find(item => item.type === "select")!.props.onChange?.({ target: { value: "unlimited" } });
+    expect(card.button("켜기").props.disabled).toBe(true);
+    expect(card.text()).toContain("전부 자동승인과 항상 수동 항목은 시간·건수 상한이 있어야 켤 수 있습니다");
+    elements(time).find(item => item.type === "select")!.props.onChange?.({ target: { value: "1" } });
+    card.click("켜기");
+    expect(JSON.parse(request.mock.calls[1][1]!.body as string)).toMatchObject({ allow_any: true, allowed_always_manual: [] });
+    await flush();
+  });
+
+  it("서버에서 받은 선택 상태와 상태 줄을 복원한다", async () => {
+    request.mockResolvedValue({ ...on, ...supported, enabled: true, remaining_seconds: 100, allow_any: true, allowed_always_manual: ["credentials"] });
+    const card = mount(); card.click("자동승인"); await flush();
+    expect(checkbox(card, "분류되지 않은 작업까지 전부 자동승인").props.checked).toBe(true);
+    expect(checkbox(card, "비밀번호·자격증명").props.checked).toBe(true);
+    expect(card.text()).toContain("전부 자동승인 켜짐");
+    expect(card.text()).toContain("항상 수동 1개 허용");
+  });
+
+  it("422 응답 detail을 오류 영역에 표시한다", async () => {
+    request.mockResolvedValueOnce(supported).mockRejectedValueOnce(new ChatApiError(422, '422: {"detail":"시간과 건수를 정하세요"}'));
+    const card = mount(); card.click("자동승인"); await flush(); card.click("켜기"); await flush();
+    expect(card.text()).toContain("시간과 건수를 정하세요");
+  });
+
   it("정책이 꺼져 있어도 순찰 초기 상태와 KST 시각을 표시하고 즉시 끈다", async () => {
     patrolRequest.mockResolvedValueOnce({ enabled: true, global_enabled: false, last_patrol_at: "2026-12-04T15:05:00Z" })
       .mockResolvedValueOnce({ enabled: false, global_enabled: false, last_patrol_at: "2026-12-04T15:05:00Z" });
