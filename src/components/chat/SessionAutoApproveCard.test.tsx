@@ -615,24 +615,32 @@ describe("세션 자동승인 설정 카드", () => {
 
 
 describe("자동승인 종료 안내", () => {
-  function expired() {
+  function expired(metadata: Record<string, unknown> = {}) {
     return mountComponent(() => AutoApproveExpiredCard({
       sessionId: "session-1", createdAt: "2026-12-07T00:00:00Z",
-      metadata: { kind: "auto_approve_expired", previous_policy: { hours: 8, max_count: 50 } },
+      metadata: {
+        kind: "auto_approve_expired", reason: "expired", policy_id: "policy-1",
+        disabled_at_kst: "2026-12-07T10:15:00+09:00", settings: { hours: 8, max_count: 50 },
+        renew_payload: { hours: 8, max_count: 50 }, ...metadata,
+      },
       onOpenSettings: openSettings,
     }));
   }
   const openSettings = vi.fn();
   it("종료 시각과 직전 설정 및 설정 창 버튼을 표시한다", () => {
     const card = expired();
-    expect(card.text()).toContain("자동승인이 꺼졌습니다(만료/횟수 소진)");
-    expect(card.text()).toContain("09:00 KST");
+    expect(card.text()).toContain("자동승인이 꺼졌습니다(만료)");
+    expect(card.text()).toContain("10:15 KST");
     expect(card.text()).toContain("8시간 · 50회");
     card.click("설정 바꿔 켜기");
     expect(openSettings).toHaveBeenCalled();
   });
+  it("횟수 소진과 알 수 없는 사유를 횟수 소진으로 표시한다", () => {
+    expect(expired({ reason: "exhausted" }).text()).toContain("자동승인이 꺼졌습니다(횟수 소진)");
+    expect(expired({ reason: "other" }).text()).toContain("자동승인이 꺼졌습니다(횟수 소진)");
+  });
   it("갱신 성공을 즉시 표시한다", async () => {
-    request.mockResolvedValueOnce({ expires_at: "2026-12-07T08:00:00Z" });
+    request.mockResolvedValueOnce({ result: "renewed", policy: { expires_at: "2026-12-07T08:00:00Z" } });
     const card = expired();
     card.click("같은 설정으로 다시 켜기");
     await flush();
@@ -641,7 +649,7 @@ describe("자동승인 종료 안내", () => {
     expect(card.text()).toContain("17:00 KST");
   });
   it("이미 켜진 상태를 표시한다", async () => {
-    request.mockResolvedValueOnce({ already_enabled: true });
+    request.mockResolvedValueOnce({ result: "already_enabled", policy: { expires_at: "2026-12-07T08:00:00Z" } });
     const card = expired();
     card.click("같은 설정으로 다시 켜기");
     await flush();

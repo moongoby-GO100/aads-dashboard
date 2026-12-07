@@ -30,6 +30,7 @@ function summary(metadata: Record<string, unknown>) {
 }
 
 type RenewResult = {
+  result?: string;
   already_enabled?: boolean;
   already_active?: boolean;
   status?: string;
@@ -63,12 +64,13 @@ export default function AutoApproveExpiredCard({ sessionId, metadata, createdAt,
       setBusy(false);
     }
   }
-  const already = result?.already_enabled || result?.already_active || result?.status === "already_enabled" || result?.status === "already_active";
-  const expiry = result?.expires_at ?? result?.policy?.expires_at;
+  const already = result?.result === "already_enabled" || result?.already_enabled || result?.already_active || result?.status === "already_enabled" || result?.status === "already_active";
+  const expiry = result?.policy?.expires_at ?? result?.expires_at;
   const unlimited = result?.unlimited_time || result?.policy?.unlimited_time;
+  const reason = metadata.reason === "expired" ? "만료" : "횟수 소진";
   return <section aria-label="자동승인 종료 안내" style={{ border: "1px solid var(--ct-border)", background: "var(--ct-card)", color: "var(--ct-text)", borderRadius: 12, padding: 16, margin: "8px 0", overflowWrap: "anywhere" }}>
-    <strong>자동승인이 꺼졌습니다(만료/횟수 소진)</strong>
-    <p>꺼진 시각 {formatKst(metadata.disabled_at ?? metadata.expired_at ?? metadata.ended_at ?? createdAt)}</p>
+    <strong>자동승인이 꺼졌습니다({reason})</strong>
+    <p>꺼진 시각 {formatKst(metadata.disabled_at_kst ?? metadata.disabled_at ?? metadata.expired_at ?? metadata.ended_at ?? createdAt)}</p>
     <p>직전 설정 {summary(metadata)}</p>
     {result && <p role="status">{already ? "이미 켜져 있음" : `다시 켜짐 · 만료 ${unlimited ? "무기한" : formatKst(expiry)}`}</p>}
     {error && <p role="alert">{error}</p>}
