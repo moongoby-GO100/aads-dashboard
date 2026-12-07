@@ -43,6 +43,7 @@ export const APP_NAV_ITEMS: AppNavItem[] = [
   { href: "/", label: "Dashboard", icon: "🏠", adminOnly: true, group: "관리자" },
   { href: "/home", label: "고객 홈", icon: "🏠", group: "대화·결정" },
   { href: "/chat", label: "AI Chat", icon: "💬", highlight: true, group: "대화·결정" },
+  { href: "/session-board", label: "세션 현황판", icon: "📋", adminOnly: true, group: "대화·결정" },
   { href: "/assistant", label: "Assistant Hub", icon: "🧭", adminOnly: true, group: "대화·결정" },
   { href: "/braming", label: "브레인스토밍", icon: "🧠", adminOnly: true, group: "대화·결정" },
   { href: "/project-status", label: "Project Status", icon: "📊", adminOnly: true, group: "일·프로젝트" },
