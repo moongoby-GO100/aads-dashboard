@@ -356,7 +356,7 @@ export default function ModelRoutingPage() {
                   </tr>
                 </thead>
                 <tbody>
-                  {errorModels.map((item) => {
+                  {errorModels.slice(0, 80).map((item) => {
                     const tone = availabilityStyle(item.verification_status || "not_configured");
                     return (
                       <tr key={`${item.provider}:${item.model_id}`} style={{ borderTop: "1px solid var(--border)" }}>
