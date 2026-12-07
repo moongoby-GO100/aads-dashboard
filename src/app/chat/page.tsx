@@ -10,6 +10,7 @@ import { createPortal } from "react-dom";
 import ChatInput, { ChatInputHandle } from "./ChatInput";
 import ChatSidebar from "./ChatSidebar";
 import SessionEffortControl from "./SessionEffortControl";
+import { agyDisplayName, groupAgyModels } from "@/lib/agyModelDisplay";
 import SessionAutoApproveCard from "@/components/chat/SessionAutoApproveCard";
 import InterruptReceiptCard from "./InterruptReceiptCard";
 import { useInterruptLifecycle } from "./useInterruptLifecycle";
@@ -2583,14 +2584,14 @@ function preferenceKeyForSelectorId(optionId: string, provider?: string, aliasMa
 
 function buildSelectableModelOption(row: LlmRegistryModel, duplicateModelIds: Set<string>): SelectableModelOption {
   const modelId = String(row.model_id || "").trim();
-  const optionId = duplicateModelIds.has(modelId) ? `${row.provider}:${modelId}` : modelId;
+  const optionId = row.provider === "antigravity" || duplicateModelIds.has(modelId) ? `${row.provider}:${modelId}` : modelId;
   const costLabel = formatCostLabel(row.input_cost, row.output_cost);
   const isActive = Boolean(row.is_active || row.is_selectable || row.is_executable);
   return {
     id: optionId,
     modelId,
     preferenceKey: buildChatPreferenceKey(row.provider, row.model_id),
-    name: row.display_name || optionId,
+    name: agyDisplayName(row.provider, modelId, row.display_name),
     provider: row.provider || "legacy",
     cost: costLabel,
     isActive,
@@ -5363,6 +5364,14 @@ export default function ChatPage() {
     const codexMatch = matching.find((option) => option.provider === "codex");
     return codexMatch?.id || matching[0]?.id || normalized;
   }, [model, modelAliasMap, selectableModels]);
+
+  const displayedModels = groupAgyModels(selectableModels, (option) => ({
+    ...option, selected: option.id === selectedModelValue,
+  }));
+  const displayedNewSessionModels = groupAgyModels(
+    selectableModels.filter((option) => option.isActive),
+    (option) => ({ ...option, selected: option.id === newSessionModel || option.modelId === newSessionModel }),
+  );
 
   // ── Refs ──
   const messagesEndRef = useRef<HTMLDivElement>(null);
@@ -12366,7 +12375,7 @@ export default function ChatPage() {
                     outline: "none", boxSizing: "border-box",
                   }}
                 >
-                  {selectableModels.filter((option) => option.isActive).map((option) => (
+                  {displayedNewSessionModels.map((option) => (
                     <option key={option.id} value={option.id}>
                       {option.name}
                     </option>
@@ -12825,7 +12834,7 @@ export default function ChatPage() {
             }}
           >
             {!selectableModels.some((m) => m.id === selectedModelValue) && <option value={selectedModelValue} disabled>{selectedModelValue} (목록에 없음)</option>}
-            {selectableModels.map((m) => (
+            {displayedModels.map((m) => (
               <option key={m.id} value={m.id} disabled={!m.isActive}>
                 {m.name} ({["자동", "무료", "변동"].includes(m.cost) ? m.cost : `${m.cost}/M`})
               </option>

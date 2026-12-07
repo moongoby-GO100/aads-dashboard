@@ -1,5 +1,7 @@
 "use client";
 
+import { agyDisplayName } from "@/lib/agyModelDisplay";
+
 import { useCallback, useEffect, useMemo, useState } from "react";
 
 import Header from "@/components/Header";
@@ -267,7 +269,7 @@ export default function ModelRoutingPage() {
               </button>
             </div>
           </div>
-          <p className="text-xs mt-3 break-words">채팅 자동라우팅: 기본 {autoRouting?.default_model?.display_name || autoRouting?.default_model?.model_id || "미확인"}, 인텐트 정책 {autoRouting?.intent_policies.length ?? 0}개</p>
+          <p className="text-xs mt-3 break-words">채팅 자동라우팅: 기본 {autoRouting?.default_model ? agyDisplayName(autoRouting.default_model.provider, autoRouting.default_model.model_id, autoRouting.default_model.display_name) : "미확인"}, 인텐트 정책 {autoRouting?.intent_policies.length ?? 0}개</p>
           {message && (
             <p className="text-xs mt-3 px-3 py-2 rounded" style={{
               background: message.includes("실패") || message.includes("API error") ? "rgba(239,68,68,0.1)" : "rgba(34,197,94,0.1)",
@@ -365,7 +367,7 @@ export default function ModelRoutingPage() {
                         </td>
                         <td className="px-4 py-3 min-w-[260px]">
                           <p className="font-mono text-xs break-all" style={{ color: "var(--text-primary)" }}>{item.model_id}</p>
-                          <p className="text-[11px] mt-1" style={{ color: "var(--text-secondary)" }}>{item.display_name || item.model_id}</p>
+                          <p className="text-[11px] mt-1" style={{ color: "var(--text-secondary)" }}>{agyDisplayName(item.provider, item.model_id, item.display_name)}</p>
                         </td>
                         <td className="px-4 py-3">
                           <span className="text-[11px] px-2 py-1 rounded whitespace-nowrap" style={tone}>
@@ -463,7 +465,7 @@ export default function ModelRoutingPage() {
                         <td className="px-4 py-3 min-w-[260px]">
                           <p className="font-mono text-xs break-all" style={{ color: "var(--text-primary)" }}>{item.model_id}</p>
                           <p className="text-[11px] mt-1" style={{ color: "var(--text-secondary)" }}>
-                            {item.display_name || item.model_id}
+                            {agyDisplayName(item.provider, item.model_id, item.display_name)}
                             {item.execution_model_id && item.execution_model_id !== item.model_id ? ` -> ${item.execution_model_id}` : ""}
                           </p>
                         </td>

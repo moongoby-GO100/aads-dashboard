@@ -93,13 +93,14 @@ it.each(["preferences", "registry", "routing"] as const)("keeps rendered rows an
   await settle();
   click("latest 내 목록에 추가");
 
-  const pending = Promise.withResolvers<never>();
+  let rejectRefresh!: (error: Error) => void;
+  const pending = new Promise<never>((_resolve, reject) => { rejectRefresh = reject; });
   const request = {
     preferences: api.getChatModelPreferences,
     registry: api.getLlmModels,
     routing: api.getModelRoutingPreferences,
   }[failedRequest];
-  vi.mocked(request).mockReturnValueOnce(pending.promise);
+  vi.mocked(request).mockReturnValueOnce(pending);
   click("새로고침");
   const refreshing = renderToStaticMarkup(renderPanel());
   expect(refreshing).toContain("새로고침 중");
@@ -107,7 +108,7 @@ it.each(["preferences", "registry", "routing"] as const)("keeps rendered rows an
   expect(refreshing).toContain("previous-default");
   expect(refreshing).not.toContain("채팅 모델 설정을 불러오는 중입니다.");
 
-  pending.reject(new Error("refresh failed"));
+  rejectRefresh(new Error("refresh failed"));
   await settle();
   const settled = renderToStaticMarkup(renderPanel());
   expect(settled).toContain("못했습니다.");
@@ -121,4 +122,29 @@ it.each(["preferences", "registry", "routing"] as const)("keeps rendered rows an
   ]));
   await settle();
   expect(renderToStaticMarkup(renderPanel())).toContain("previous-default");
+});
+
+it("shows one AGY family without a strength label and hides all of its variants together", async () => {
+  const variants = [
+    { ...model("gemini-4-hydrogen-high", true), provider: "antigravity", display_name: "Gemini 4 Hydrogen (High)" },
+    { ...model("gemini-4-hydrogen-xhigh", true), provider: "antigravity", display_name: "Gemini 4 Hydrogen (XHigh)" },
+  ];
+  vi.mocked(api.getLlmModels).mockResolvedValue({ models: [
+    ...variants, { ...variants[0], provider: "gemini", display_name: "Gemini 4 Hydrogen High" },
+  ] });
+
+  renderPanel();
+  hooks.mount?.();
+  await settle();
+
+  const panel = renderToStaticMarkup(renderPanel());
+  expect(panel.match(/aria-label="Gemini 4 Hydrogen \(Antigravity CLI\) 숨김"/g)).toHaveLength(1);
+  expect(panel).toContain("Gemini 4 Hydrogen High 숨김");
+  click("Gemini 4 Hydrogen (Antigravity CLI) 숨김");
+  click("채팅 모델 설정 저장");
+  await settle();
+
+  const payload = vi.mocked(api.updateChatModelPreferences).mock.calls[0][0];
+  expect(payload.filter((row) => row.provider === "antigravity").map((row) => row.is_hidden)).toEqual([true, true]);
+  expect(payload.find((row) => row.provider === "gemini")?.is_hidden).toBe(false);
 });

@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useRef, useState, type HTMLAttributes, type ReactNode } from "react";
 
 import { api } from "@/lib/api";
+import { agyDisplayName, agyFamilyId, groupAgyModels } from "@/lib/agyModelDisplay";
 import {
   chatModelProviderLabel, groupChatModelsByProvider, isNewChatModel, orderChatModels,
 } from "@/lib/chatModelOrder";
@@ -17,6 +18,11 @@ const buttonClass = "min-h-11 min-w-11 rounded-md px-3 text-xs font-medium disab
 const buttonStyle = { background: "var(--bg-primary)", color: "var(--text-primary)", border: "1px solid var(--border)" };
 const secondaryText = { color: "var(--text-secondary)" };
 const noHiddenKeys: ReadonlySet<string> = new Set();
+
+const modelFamilyKey = (row: ChatModelConfigRow) =>
+  row.provider === "antigravity"
+    ? `antigravity:${agyFamilyId(row.provider, row.model_id) || row.model_id}`
+    : row.preference_key;
 
 interface ChatModelOrderRowProps {
   item: ChatModelConfigRow;
@@ -41,7 +47,7 @@ export function ChatModelOrderRow({ item, isNew, handle, children, dropProps }: 
           <ModelUnavailableBadge model={item} />
         </div>
         <p className="break-all text-xs" style={secondaryText}>
-          {item.preference_key === "mixture" ? "항상 상단에 표시" : `${item.preference_key} · ${item.cost_label}`}
+          {item.preference_key === "mixture" ? "항상 상단에 표시" : `${modelFamilyKey(item)} · ${item.cost_label}`}
         </p>
       </div>
       {children && <div className="flex flex-wrap items-center gap-1.5">{children}</div>}
@@ -133,8 +139,17 @@ export default function ChatModelOrderPanel() {
     setChatModelConfigs(update);
   };
 
-  const moveChatModel = (source: string, target: string) =>
-    editRows((rows) => moveChatModelRows(rows, source, target, preservedKeys));
+  const moveChatModel = (source: string, target: string) => editRows((rows) => {
+    const { mine } = orderChatModels(rows.filter((row) => !preservedKeys.has(row.preference_key)), (row) => row);
+    const representatives = groupAgyModels(mine, (row) => ({ provider: row.provider, modelId: row.model_id }));
+    const ordered = moveChatModelRows(representatives, source, target);
+    if (ordered === representatives) return rows;
+    const orders = new Map(ordered.map((row) => [modelFamilyKey(row), row.display_order]));
+    const movedRows = new Set(mine);
+    return rows.map((row) => movedRows.has(row)
+      ? { ...row, display_order: orders.get(modelFamilyKey(row)) ?? row.display_order }
+      : row);
+  });
 
   const clearDrag = () => {
     setDraggedKey(null);
@@ -172,7 +187,17 @@ export default function ChatModelOrderPanel() {
   }
 
   const visibleConfigs = chatModelConfigs.filter((row) => !preservedKeys.has(row.preference_key));
-  const { automatic, mine, others } = orderChatModels(visibleConfigs, (row) => row);
+  const ordered = orderChatModels(visibleConfigs, (row) => row);
+  const eligible = (row: ChatModelConfigRow) => !row.is_hidden && !isModelBlocked(row);
+  const grouped = groupAgyModels([
+    ...ordered.automatic, ...ordered.mine,
+    ...ordered.others.filter(eligible), ...ordered.others.filter((row) => !eligible(row)),
+  ], (row) => ({
+    provider: row.provider, modelId: row.model_id,
+  })).map((row) => ({
+    ...row, display_name: agyDisplayName(row.provider, row.model_id, row.display_name),
+  }));
+  const { automatic, mine, others } = orderChatModels(grouped, (row) => row);
   const query = modelQuery.trim().toLowerCase();
   const matches = (item: ChatModelConfigRow) =>
     `${item.display_name} ${chatModelProviderLabel(item.provider)} ${item.preference_key}`.toLowerCase().includes(query);
@@ -185,9 +210,19 @@ export default function ChatModelOrderPanel() {
   const hiddenMatches = hidden.filter(matches);
   const mineMatches = mine.filter(matches);
 
-  const toggleHidden = (key: string) => editRows((rows) => toggleChatModelHidden(rows, key));
-  const setMembership = (key: string, value: boolean) =>
-    editRows((rows) => setChatModelInMyList(rows, key, value, preservedKeys));
+  const toggleHidden = (key: string) => editRows((rows) => {
+    const selected = rows.find((row) => row.preference_key === key);
+    if (!selected) return rows;
+    return rows.reduce((draft, row) =>
+      modelFamilyKey(row) === modelFamilyKey(selected) && row.is_hidden === selected.is_hidden
+        ? toggleChatModelHidden(draft, row.preference_key) : draft, rows);
+  });
+  const setMembership = (key: string, value: boolean) => editRows((rows) => {
+    const selected = rows.find((row) => row.preference_key === key);
+    if (!selected) return rows;
+    return rows.reduce((draft, row) => modelFamilyKey(row) === modelFamilyKey(selected)
+      ? setChatModelInMyList(draft, row.preference_key, value, preservedKeys) : draft, rows);
+  });
 
   const catalogRow = (item: ChatModelConfigRow) => (
     <ChatModelOrderRow key={item.preference_key} item={item} isNew={newModels.has(item)}>

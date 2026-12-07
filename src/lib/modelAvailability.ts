@@ -1,3 +1,4 @@
+import { agyDisplayName } from "./agyModelDisplay";
 import {
   isAutomaticChatModel, isChatModelSelectable, orderChatModels, type ChatModelDates,
 } from "./chatModelOrder";
@@ -181,6 +182,7 @@ export interface RunnerAvailableModelGroup {
 const RUNNER_PROVIDER_GROUP_LABELS: Record<string, string> = {
   anthropic: "Claude (월정액)",
   codex: "Codex/GPT (월정액)",
+  antigravity: "Antigravity (월정액)",
   deepseek: "DeepSeek",
   gemini: "Gemini",
   groq: "Groq (무료)",
@@ -194,6 +196,7 @@ const RUNNER_PROVIDER_GROUP_LABELS: Record<string, string> = {
 const RUNNER_PROVIDER_ORDER = [
   "anthropic",
   "codex",
+  "antigravity",
   "openai",
   "gemini",
   "deepseek",
@@ -209,7 +212,7 @@ export function buildRunnerModelValue(model: RunnerRegistryModel): string {
   if (aliasOf) return "";
   const provider = (model.provider || "").trim().toLowerCase();
   const backend = String(model.metadata?.["execution_backend"] || "").trim().toLowerCase();
-  if (provider === "codex") return `codex:${model.model_id}`;
+  if (provider === "codex" || provider === "antigravity") return `${provider}:${model.model_id}`;
   if (
     backend === "litellm_proxy" ||
     provider === "gemini" ||
@@ -245,7 +248,7 @@ export function buildRunnerModelGroups(models: RunnerRegistryModel[]): RunnerAva
     seen.add(value);
     const provider = (model.provider || "").trim().toLowerCase();
     const group = RUNNER_PROVIDER_GROUP_LABELS[provider] || provider.toUpperCase();
-    const item = { value, label: model.display_name || model.model_id };
+    const item = { value, label: agyDisplayName(provider, model.model_id, model.display_name) };
     if (!grouped.has(group)) grouped.set(group, []);
     grouped.get(group)!.push(item);
   }

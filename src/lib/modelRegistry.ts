@@ -5,6 +5,7 @@
 // LlmRegistryWorkspacePanel 과 동일)를 쓰도록 한 곳에 모았다.
 // 하드코딩 폴백은 두지 않는다: 실패 시 마지막 성공 목록(localStorage) → 없으면 오류 상태.
 
+import { agyDisplayName } from "./agyModelDisplay";
 import type { ChatModelDates } from "./chatModelOrder";
 import { filterLatestModels, type LatestModelOptions, type ModelLatestMetadata } from "./modelLatest";
 
@@ -49,7 +50,7 @@ export function formatRegistryCost(input?: string | number | null, output?: stri
 }
 
 export function registryDisplayName(model: RegistryModelRow): string {
-  return String(model.display_name || "").trim() || String(model.model_id || "").trim();
+  return agyDisplayName(model.provider, String(model.model_id || "").trim(), model.display_name);
 }
 
 /** 제공사별 그룹. 동일 model_id 가 여러 제공사에 있으면 option value 를 `provider:model_id` 로 구분. */
@@ -76,7 +77,7 @@ export function buildRegistryOptions(rows: RegistryModelRow[]): RegistryOption[]
     const modelId = String(row.model_id).trim();
     const provider = String(row.provider || "기타").trim().toLowerCase() || "기타";
     return {
-      value: (counts.get(modelId) || 0) > 1 ? `${provider}:${modelId}` : modelId,
+      value: provider === "antigravity" || (counts.get(modelId) || 0) > 1 ? `${provider}:${modelId}` : modelId,
       modelId,
       model_id: modelId,
       preference_key: `${provider}:${modelId}`,

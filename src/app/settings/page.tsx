@@ -1,4 +1,6 @@
 "use client";
+
+import { agyFamilyId, groupAgyModels } from "@/lib/agyModelDisplay";
 import { useEffect, useState, useCallback, useMemo } from "react";
 import Header from "@/components/Header";
 import DatabaseOverviewPanel from "@/components/settings/DatabaseOverviewPanel";
@@ -512,7 +514,16 @@ function DirectiveModelConfig() {
               <option value="">모델 추가...</option>
               {registryGroups.map((g) => (
                 <optgroup key={g.group} label={g.group}>
-                  {g.models.filter((m) => !cfg.models.includes(m.value)).map((m) => (
+                  {groupAgyModels(g.models, (model) => {
+                    const [provider, modelId] = model.value.split(":", 2);
+                    return { provider, modelId: modelId || model.value };
+                  }).filter((option) => {
+                    const [provider, modelId] = option.value.split(":", 2);
+                    const family = agyFamilyId(provider, modelId || option.value);
+                    return !cfg.models.some((value) => value === option.value ||
+                      (family && agyFamilyId("antigravity", value.replace(/^antigravity:/, "")) === family &&
+                        (value.startsWith("antigravity:") || !value.includes(":"))));
+                  }).map((m) => (
                     <option key={m.value} value={m.value}>{m.label}</option>
                   ))}
                 </optgroup>
@@ -592,6 +603,16 @@ function RunnerModelConfig() {
     }))), [registryModels]);
 
   const availableRegistryValues = useMemo(() => availableRunnerRegistryValues(registryGroups), [registryGroups]);
+  const runnerModelLabels = useMemo(() => {
+    const labels = new Map<string, string>();
+    registryGroups.flatMap((group) => group.models).forEach(({ value, label }) => {
+      labels.set(value, label);
+      if (value.startsWith("antigravity:") && !labels.has(value.slice("antigravity:".length))) {
+        labels.set(value.slice("antigravity:".length), label);
+      }
+    });
+    return labels;
+  }, [registryGroups]);
 
   const moveModel = (sizeIdx: number, modelIdx: number, dir: -1 | 1) => {
     const next = [...configs];
@@ -642,7 +663,8 @@ function RunnerModelConfig() {
       {configs.map((cfg, si) => (
         <div key={cfg.size} className="rounded-lg p-4" style={{ background: "var(--bg-hover)", border: "1px solid var(--border)" }}>
           {(() => {
-            const missingModels = cfg.models.filter((model) => !availableRegistryValues.has(model));
+            const missingModels = cfg.models.filter((model) =>
+              !availableRegistryValues.has(model) && (model.includes(":") || !availableRegistryValues.has(`antigravity:${model}`)));
             return missingModels.length > 0 ? (
               <div className="mb-3 rounded-lg px-3 py-2 text-xs" style={{ background: "rgba(245,158,11,0.12)", border: "1px solid rgba(245,158,11,0.25)", color: "#f59e0b" }}>
                 레지스트리에 현재 노출되지 않는 모델: {missingModels.join(", ")}
@@ -662,6 +684,7 @@ function RunnerModelConfig() {
           <div className="space-y-2">
             {cfg.models.map((_, mi) => (
               <RunnerModelRow key={mi} models={cfg.models} index={mi} blockedModels={blockedModels}
+                label={runnerModelLabels.get(cfg.models[mi])}
                 onMove={(index, dir) => moveModel(si, index, dir)} onRemove={(index) => removeModel(si, index)} />
             ))}
           </div>
@@ -669,7 +692,7 @@ function RunnerModelConfig() {
             <div className="mt-3 rounded-lg px-3 py-2" style={{ background: "rgba(16,163,127,0.08)", border: "1px solid rgba(16,163,127,0.18)" }}>
               <p className="text-[11px] font-semibold mb-1" style={{ color: "var(--success)" }}>실제 자동 폴백 체인</p>
               <p className="text-[11px] font-mono break-all" style={{ color: "var(--text-secondary)" }}>
-                {cfg.effective_models.join(" → ")}
+                {cfg.effective_models.map((model) => runnerModelLabels.get(model) || model).join(" → ")}
               </p>
             </div>
           )}
@@ -696,7 +719,7 @@ function RunnerModelConfig() {
       ))}
       </div>
       <p className="text-xs" style={{ color: "var(--text-secondary)" }}>
-        러너는 저장된 size 순서를 먼저 쓰고, 실패하거나 비어 있으면 AI Review 설정과 LLM 라우팅 순서로 자동 폴백합니다.
+        러너는 저장된 작업 규모별 순서를 우선합니다. AGY 추론 강도는 자동으로 적용되며, 작업 제출 시 별도로 지정할 수 있습니다.
       </p>
       <div className="flex items-center gap-3 pt-2">
         <button onClick={save} disabled={saving}
