@@ -7,7 +7,7 @@ import { orderChatModels } from "../../src/lib/chatModelOrder";
 import { api } from "../../src/lib/api";
 import {
   availableRunnerRegistryValues, buildChatModelConfigs, buildChatModelPreferencePayload,
-  buildRunnerModelGroups, buildRunnerModelValue, formatModelRetryKst,
+  buildRunnerModelGroups, buildRunnerModelValue, filterSelectableRunnerModelGroups, formatModelRetryKst,
   isModelBlocked, moveChatModelRows, moveRunnerModels, setChatModelInMyList, toggleChatModelHidden,
   runnerModelGroupsWithFallback, runnerModelMoveTarget,
   unavailableRunnerModels,
@@ -206,6 +206,59 @@ describe("(e) responses without a status field keep legacy behavior", () => {
       blockedModels={unavailableRunnerModels(models)} onMove={noop} onRemove={noop} />);
     expect(html).not.toContain("감지됨·사용 불가");
     expect(buttons(html).every((button) => !button.includes('disabled=""'))).toBe(true);
+  });
+});
+
+describe("runner selectable AGY families", () => {
+  const registry: RunnerRegistryModel[] = [
+    ...["low", "medium", "high", "xhigh"].map((strength) => ({
+      provider: "antigravity", model_id: `gemini-3.8-flash-${strength}`, is_selectable: true,
+    })),
+    ...["low", "medium", "high"].map((strength) => ({
+      provider: "antigravity", model_id: `claude-opus-5-5-${strength}`, is_selectable: true,
+    })),
+    { provider: "antigravity", model_id: "antigravity-pro", is_selectable: true },
+    { provider: "anthropic", model_id: "claude-opus-5-5-high", is_selectable: true },
+    { provider: "codex", model_id: "gemini-3.8-flash-medium", is_selectable: true },
+  ];
+  const groups = buildRunnerModelGroups(registry);
+  const values = (selected: string[]) => filterSelectableRunnerModelGroups(groups, selected)
+    .flatMap((group) => group.models.map((model) => model.value));
+
+  it("selects medium representatives while retaining every registry value and label", () => {
+    const selected = values([]);
+    expect(selected.filter((value) => value.startsWith("antigravity:gemini-3.8-flash-")))
+      .toEqual(["antigravity:gemini-3.8-flash-medium"]);
+    expect(selected.filter((value) => value.startsWith("antigravity:claude-opus-5-5-")))
+      .toEqual(["antigravity:claude-opus-5-5-medium"]);
+    const available = availableRunnerRegistryValues(groups);
+    for (const model of registry) {
+      const value = buildRunnerModelValue(model);
+      expect(available.has(value)).toBe(true);
+      expect(groups.flatMap((group) => group.models).find((option) => option.value === value)?.label).toBeTruthy();
+    }
+  });
+
+  it.each([
+    ["gemini-3.8-flash-medium", "antigravity:gemini-3.8-flash-"],
+    ["antigravity:claude-opus-5-5-high", "antigravity:claude-opus-5-5-"],
+    ["antigravity-pro", "antigravity:antigravity-pro"],
+  ])("excludes the AGY family or alias for %s without excluding other providers", (saved, excluded) => {
+    const selected = values([saved]);
+    expect(selected.some((value) => value.startsWith(excluded))).toBe(false);
+    expect(selected).toContain("claude-opus-5-5-high");
+    expect(selected).toContain("codex:gemini-3.8-flash-medium");
+  });
+
+  it("does not treat another provider's prefixed model as an AGY family selection", () => {
+    expect(values(["codex:gemini-3.8-flash-medium"])).toContain("antigravity:gemini-3.8-flash-medium");
+  });
+
+  it("removes groups with no selectable options", () => {
+    expect(filterSelectableRunnerModelGroups(groups, [
+      "gemini-3.8-flash-high", "antigravity:claude-opus-5-5-low", "antigravity-pro",
+      "claude-opus-5-5-high", "codex:gemini-3.8-flash-medium",
+    ])).toEqual([]);
   });
 });
 

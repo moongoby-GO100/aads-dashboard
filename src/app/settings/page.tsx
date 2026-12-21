@@ -1,13 +1,12 @@
 "use client";
 
-import { agyFamilyId, groupAgyModels } from "@/lib/agyModelDisplay";
 import { useEffect, useState, useCallback, useMemo } from "react";
 import Header from "@/components/Header";
 import DatabaseOverviewPanel from "@/components/settings/DatabaseOverviewPanel";
 import ChatModelOrderPanel from "@/components/settings/ChatModelOrderPanel";
 import RunnerModelRow from "@/components/settings/RunnerModelRow";
 import {
-  availableRunnerRegistryValues, buildRunnerModelGroups, moveRunnerModels,
+  availableRunnerRegistryValues, buildRunnerModelGroups, filterSelectableRunnerModelGroups, moveRunnerModels,
   runnerModelGroupsWithFallback, unavailableRunnerModels,
   type RunnerRegistryModel, type RunnerAvailableModelGroup,
 } from "@/lib/modelAvailability";
@@ -512,18 +511,9 @@ function DirectiveModelConfig() {
             <select value={newModel[cfg.role] || ""} onChange={(e) => setNewModel((p) => ({ ...p, [cfg.role]: e.target.value }))}
               className="flex-1 text-xs rounded px-2 py-1" style={{ background: "var(--bg-primary)", color: "var(--text-primary)", border: "1px solid var(--border)" }}>
               <option value="">모델 추가...</option>
-              {registryGroups.map((g) => (
+              {filterSelectableRunnerModelGroups(registryGroups, cfg.models).map((g) => (
                 <optgroup key={g.group} label={g.group}>
-                  {groupAgyModels(g.models, (model) => {
-                    const [provider, modelId] = model.value.split(":", 2);
-                    return { provider, modelId: modelId || model.value };
-                  }).filter((option) => {
-                    const [provider, modelId] = option.value.split(":", 2);
-                    const family = agyFamilyId(provider, modelId || option.value);
-                    return !cfg.models.some((value) => value === option.value ||
-                      (family && agyFamilyId("antigravity", value.replace(/^antigravity:/, "")) === family &&
-                        (value.startsWith("antigravity:") || !value.includes(":"))));
-                  }).map((m) => (
+                  {g.models.map((m) => (
                     <option key={m.value} value={m.value}>{m.label}</option>
                   ))}
                 </optgroup>
@@ -704,9 +694,9 @@ function RunnerModelConfig() {
               style={{ background: "var(--bg-primary)", border: "1px solid var(--border)", color: "var(--text-primary)" }}
             >
               <option value="">모델 선택...</option>
-              {registryGroups.map((g) => (
+              {filterSelectableRunnerModelGroups(registryGroups, cfg.models).map((g) => (
                 <optgroup key={g.group} label={g.group}>
-                  {g.models.filter((m) => !cfg.models.includes(m.value)).map((m) => (
+                  {g.models.map((m) => (
                     <option key={m.value} value={m.value}>{m.label}</option>
                   ))}
                 </optgroup>

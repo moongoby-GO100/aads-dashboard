@@ -1,4 +1,4 @@
-import { agyDisplayName } from "./agyModelDisplay";
+import { agyDisplayName, agyFamilyId, groupAgyModels } from "./agyModelDisplay";
 import {
   isAutomaticChatModel, isChatModelSelectable, orderChatModels, type ChatModelDates,
 } from "./chatModelOrder";
@@ -177,6 +177,32 @@ export interface RunnerAvailableModelOption {
 export interface RunnerAvailableModelGroup {
   group: string;
   models: RunnerAvailableModelOption[];
+}
+
+export function filterSelectableRunnerModelOptions(
+  options: readonly RunnerAvailableModelOption[], selectedModels: readonly string[],
+): RunnerAvailableModelOption[] {
+  return groupAgyModels(options, (option) => {
+    const isAgy = option.value.startsWith("antigravity:");
+    const modelId = isAgy ? option.value.slice("antigravity:".length) : option.value;
+    return { provider: isAgy ? "antigravity" : undefined, modelId, selected: isAgy && /-medium$/i.test(modelId) };
+  }).filter((option) => {
+    const isAgy = option.value.startsWith("antigravity:");
+    const modelId = isAgy ? option.value.slice("antigravity:".length) : option.value;
+    const family = agyFamilyId(isAgy ? "antigravity" : undefined, modelId);
+    return !selectedModels.some((value) => value === option.value ||
+      (isAgy && value === modelId) ||
+      (family !== null && (value.startsWith("antigravity:") || !value.includes(":")) &&
+        agyFamilyId("antigravity", value.replace(/^antigravity:/, "")) === family));
+  });
+}
+
+export function filterSelectableRunnerModelGroups(
+  groups: readonly RunnerAvailableModelGroup[], selectedModels: readonly string[],
+): RunnerAvailableModelGroup[] {
+  return groups.map((group) => ({
+    ...group, models: filterSelectableRunnerModelOptions(group.models, selectedModels),
+  })).filter((group) => group.models.length > 0);
 }
 
 const RUNNER_PROVIDER_GROUP_LABELS: Record<string, string> = {
