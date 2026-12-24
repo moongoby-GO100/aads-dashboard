@@ -298,6 +298,16 @@ export default function BramingPage() {
 
   const handleGeneratePerspectives = () => runGeneration("관점을 생성하지 못했습니다", generatePerspectives);
   const handleGenerateIdeas = (nodeId: string) => runGeneration("아이디어를 생성하지 못했습니다", (id) => generateIdeas(id, nodeId));
+  const handleGenerateAdditionalIdeas = async (nodeId: string, count: number, instruction: string): Promise<number | false> => {
+    if (!session) return false;
+    let addedCount = 0;
+    const succeeded = await runOperation("아이디어를 추가 생성하지 못했습니다", async () => {
+      const result = await generateIdeas(session.id, nodeId, count, { additional: true, instruction });
+      addedCount = result.items?.length ?? result.nodes?.length ?? 0;
+      await refreshGraph(session.id);
+    }, modelLabel(models, sessionModel));
+    return succeeded ? addedCount : false;
+  };
   const handleGenerateCounter = (nodeId: string) => runGeneration("반박을 생성하지 못했습니다", (id) => generateCounter(id, nodeId));
   const handleExpandNode = (nodeId: string) => runGeneration("상자를 확장하지 못했습니다", (id) => expandNode(id, nodeId));
   const handleSynthesize = () => runGeneration("종합을 생성하지 못했습니다", synthesizeSession);
@@ -529,7 +539,9 @@ export default function BramingPage() {
                 inlineEditing={Boolean(selectedNode && inlineEditingIds.has(selectedNode.id))}
                 subtreeEditing={selectedNode ? isSubtreeEditing(selectedNode.id, descendants) : false}
                 generatedModel={selectedModel ? modelLabel(models, selectedModel) : undefined}
+                hasIdeas={Boolean(selectedNode && edges.some((edge) => edge.source === selectedNode.id && nodes.some((candidate) => candidate.id === edge.target && candidate.data.nodeType === "idea")))}
                 onGenerateIdeas={handleGenerateIdeas}
+                onGenerateAdditionalIdeas={handleGenerateAdditionalIdeas}
                 onGenerateCounter={handleGenerateCounter}
                 onExpandNode={handleExpandNode}
                 onEditingChange={setPanelEditingId}

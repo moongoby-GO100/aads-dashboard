@@ -22,7 +22,9 @@ interface Props {
   inlineEditing: boolean;
   subtreeEditing: boolean;
   generatedModel?: string;
+  hasIdeas?: boolean;
   onGenerateIdeas: (nodeId: string) => void;
+  onGenerateAdditionalIdeas?: (nodeId: string, count: number, instruction: string) => Promise<number | false>;
   onGenerateCounter: (nodeId: string) => void;
   onExpandNode: (nodeId: string) => void;
   onEditingChange: (nodeId: string | null) => void;
@@ -41,7 +43,7 @@ const TYPE_LABEL: Record<string, string> = {
 
 export default function NodeDetailPanel({
   node, loading, descendantCount, inlineEditing, subtreeEditing, generatedModel,
-  onGenerateIdeas, onGenerateCounter, onExpandNode, onEditingChange, onDelete, onRegenerate, onUpdateContent, onAddChild, addingChild = false, manualAddRequest = 0,
+  hasIdeas = false, onGenerateIdeas, onGenerateAdditionalIdeas, onGenerateCounter, onExpandNode, onEditingChange, onDelete, onRegenerate, onUpdateContent, onAddChild, addingChild = false, manualAddRequest = 0,
 }: Props) {
   const [saving, setSaving] = useState(false);
   const savingRef = useRef(false);
@@ -51,6 +53,10 @@ export default function NodeDetailPanel({
   const [editContent, setEditContent] = useState("");
   const [regeneration, setRegeneration] = useState<Regeneration | null>(null);
   const [instruction, setInstruction] = useState("");
+  const [addingIdeas, setAddingIdeas] = useState(false);
+  const [ideaCount, setIdeaCount] = useState(3);
+  const [ideaInstruction, setIdeaInstruction] = useState("");
+  const [ideaSuccess, setIdeaSuccess] = useState("");
   const [adding, setAdding] = useState(false);
   const [addLabel, setAddLabel] = useState("");
   const [addContent, setAddContent] = useState("");
@@ -135,6 +141,14 @@ export default function NodeDetailPanel({
     if (!regeneration || (regeneration === "children" ? subtreeActionsDisabled : actionsDisabled)) return;
     if (await onRegenerate(node.id, regeneration, instruction.trim())) setRegeneration(null);
   };
+  const runAdditionalIdeas = async () => {
+    if (!onGenerateAdditionalIdeas || loading) return;
+    const added = await onGenerateAdditionalIdeas(node.id, ideaCount, ideaInstruction.trim());
+    if (added === false) return;
+    setIdeaSuccess(`${added}개를 추가했습니다`);
+    setAddingIdeas(false);
+    setIdeaInstruction("");
+  };
 
   return (
     <section aria-label="상자 상세" className="braming-detail" style={{ borderTop: "1px solid var(--border)", background: "var(--bg-card)", overflow: "auto", padding: "12px 16px", minHeight: 0 }}>
@@ -218,7 +232,9 @@ export default function NodeDetailPanel({
       <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: "8px", marginTop: 8 }}>
         {!editing && allowedTypes.length > 0 && onAddChild && <button className="braming-button" onClick={startAdd} disabled={actionsDisabled || addingChild}>+ 하위 상자 직접 추가</button>}
         {!editing && node.nodeType === "perspective" && (
-          <button className="braming-button" onClick={() => onGenerateIdeas(node.id)} disabled={loading}>💡 아이디어 생성</button>
+          hasIdeas && onGenerateAdditionalIdeas ? (
+            <button className="braming-button" onClick={() => { setAddingIdeas(true); setIdeaSuccess(""); }} disabled={loading}>💡 아이디어 추가 생성</button>
+          ) : <button className="braming-button" onClick={() => onGenerateIdeas(node.id)} disabled={loading}>💡 아이디어 생성</button>
         )}
         {!editing && (node.nodeType === "idea" || node.nodeType === "expansion") && (
           <button className="braming-button" onClick={() => onGenerateCounter(node.id)} disabled={loading}>🔥 반박</button>
@@ -236,6 +252,26 @@ export default function NodeDetailPanel({
           <button className="braming-button" style={{ color: "var(--danger)" }} onClick={() => onDelete(node.id)} disabled={subtreeActionsDisabled}>삭제</button>
         )}
       </div>
+      {addingIdeas && (
+        <form onSubmit={(event) => { event.preventDefault(); void runAdditionalIdeas(); }} style={{ display: "grid", gap: 8, marginTop: 8 }}>
+          <p style={{ fontSize: 13, color: "var(--text-primary)", margin: 0 }}>기존 아이디어는 그대로 두고 새로 추가합니다</p>
+          <label style={{ display: "grid", gap: 4, fontSize: 13, color: "var(--text-primary)" }}>
+            추가 개수
+            <select className="braming-field" aria-label="추가 개수" value={ideaCount} onChange={(event) => setIdeaCount(Number(event.target.value))}>
+              {[1, 2, 3, 4, 5].map((count) => <option key={count} value={count}>{count}개</option>)}
+            </select>
+          </label>
+          <label style={{ display: "grid", gap: 4, fontSize: 13, color: "var(--text-primary)" }}>
+            추가 지시(선택)
+            <textarea className="braming-field aads-focus-border" aria-label="추가 지시(선택)" value={ideaInstruction} onChange={(event) => setIdeaInstruction(event.target.value)} placeholder="자동차 엔진이 아니라 주식 파동 분석 엔진입니다" />
+          </label>
+          <div style={{ display: "flex", gap: 8 }}>
+            <button className="braming-button" type="submit" disabled={loading}>실행</button>
+            <button className="braming-button" type="button" onClick={() => setAddingIdeas(false)} disabled={loading}>취소</button>
+          </div>
+        </form>
+      )}
+      {ideaSuccess && <p role="status" style={{ fontSize: 13, color: "var(--text-primary)", margin: "8px 0 0" }}>{ideaSuccess}</p>}
       {adding && (
         <form onSubmit={(event) => { event.preventDefault(); void submitAdd(); }} onKeyDown={addKeyDown} style={{ display: "grid", gap: 8, marginTop: 8 }}>
           <input className="braming-field aads-focus-border" aria-label="제목" placeholder="제목" value={addLabel} onChange={(event) => setAddLabel(event.target.value)} autoFocus />

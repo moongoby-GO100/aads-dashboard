@@ -504,6 +504,62 @@ describe("브레인스토밍 요청과 화면 상태", () => {
     expect(panelProps(render()).node?.label).toBe("아이디어 추가 후");
   });
 
+  it("관점에 아이디어가 있으면 추가 생성 본문과 실제 추가 개수를 표시한다", async () => {
+    const render = setup({ "POST /sessions/s/ideas": () => ok({ items: [{ id: "new-one" }, { id: "new-two" }] }) });
+    await selectSession(render);
+    chooseNode(render(), "parent");
+    const panel = mount(() => NodeDetailPanel(panelProps(render())));
+    expect(button(panel(), "💡 아이디어 추가 생성")).toBeDefined();
+    click(button(panel(), "💡 아이디어 추가 생성"));
+    expect(caption(panel())).toContain("기존 아이디어는 그대로 두고 새로 추가합니다");
+    (element(panel(), "select").props.onChange as (event: unknown) => void)({ target: { value: "4" } });
+    const textarea = find(panel(), (entry) => entry.type === "textarea" && entry.props["aria-label"] === "추가 지시(선택)")[0];
+    (textarea.props.onChange as (event: unknown) => void)({ target: { value: "  다른 관점으로  " } });
+    (element(panel(), "form").props.onSubmit as (event: unknown) => void)({ preventDefault() {} });
+    await flush();
+    const call = request.mock.calls.find(([key]) => key === "POST /sessions/s/ideas")!;
+    expect(JSON.parse(call[1]!.body as string)).toEqual({ perspective_node_id: "parent", count: 4, additional: true, instruction: "다른 관점으로" });
+    expect(caption(panel())).toContain("2개를 추가했습니다");
+    expect(panelProps(render()).node?.id).toBe("parent");
+  });
+
+  it("추가 생성 실패 시 입력을 유지하고 생성 중 중복 실행을 막는다", async () => {
+    let finish!: (response: Response) => void;
+    const render = setup({ "POST /sessions/s/ideas": () => new Promise((resolve) => { finish = resolve; }) });
+    await selectSession(render);
+    chooseNode(render(), "parent");
+    const panel = mount(() => NodeDetailPanel(panelProps(render())));
+    click(button(panel(), "💡 아이디어 추가 생성"));
+    (element(panel(), "select").props.onChange as (event: unknown) => void)({ target: { value: "5" } });
+    const textarea = find(panel(), (entry) => entry.type === "textarea" && entry.props["aria-label"] === "추가 지시(선택)")[0];
+    (textarea.props.onChange as (event: unknown) => void)({ target: { value: "새 방향" } });
+    const form = element(panel(), "form");
+    (form.props.onSubmit as (event: unknown) => void)({ preventDefault() {} });
+    (form.props.onSubmit as (event: unknown) => void)({ preventDefault() {} });
+    expect(request.mock.calls.filter(([key]) => key === "POST /sessions/s/ideas")).toHaveLength(1);
+    finish(fail("관점에 맞는 아이디어를 만들 수 없습니다"));
+    await flush();
+    expect(alerts(render())).toEqual([expect.stringContaining("관점에 맞는 아이디어를 만들 수 없습니다")]);
+    expect(element(panel(), "select").props.value).toBe(5);
+    expect(find(panel(), (entry) => entry.type === "textarea" && entry.props["aria-label"] === "추가 지시(선택)")[0].props.value).toBe("새 방향");
+  });
+
+  it("아이디어가 없는 관점의 첫 생성 요청 본문은 기존 형식을 유지한다", async () => {
+    const noIdeas = baseNodes.filter((node) => node.id !== "child" && node.id !== "grandchild");
+    const render = setup({
+      "GET /sessions/s": () => ok({ session, nodes: noIdeas, edges: [baseEdges[0]] }),
+      "POST /sessions/s/ideas": () => ok({ items: [] }),
+    });
+    await selectSession(render);
+    chooseNode(render(), "parent");
+    const panel = mount(() => NodeDetailPanel(panelProps(render())));
+    expect(button(panel(), "💡 아이디어 생성")).toBeDefined();
+    panelProps(render()).onGenerateIdeas("parent");
+    await flush();
+    const call = request.mock.calls.find(([key]) => key === "POST /sessions/s/ideas")!;
+    expect(JSON.parse(call[1]!.body as string)).toEqual({ perspective_node_id: "parent", count: 3 });
+  });
+
   it("편집 중인 입력을 생성 요청 뒤에 유지하며 대상 작업을 비활성화한다", async () => {
     const render = setup({ "POST /sessions/s/perspectives": () => ok({ items: [] }) });
     await selectSession(render);

@@ -159,8 +159,21 @@ export async function generatePerspectives(sessionId: string, count = 4): Promis
   return req(`/sessions/${sessionId}/perspectives`, { method: "POST", body: JSON.stringify({ count }) });
 }
 
-export async function generateIdeas(sessionId: string, perspectiveNodeId: string, count = 3): Promise<{ nodes: BramingNodeData[] }> {
-  return req(`/sessions/${sessionId}/ideas`, { method: "POST", body: JSON.stringify({ perspective_node_id: perspectiveNodeId, count }) });
+export async function generateIdeas(
+  sessionId: string,
+  perspectiveNodeId: string,
+  count = 3,
+  options: { additional?: boolean; instruction?: string } = {},
+): Promise<{ items?: BramingNodeData[]; nodes?: BramingNodeData[] }> {
+  const body: { perspective_node_id: string; count: number; additional?: boolean; instruction?: string } = {
+    perspective_node_id: perspectiveNodeId,
+    count,
+  };
+  if (options.additional) {
+    body.additional = true;
+    if (options.instruction?.trim()) body.instruction = options.instruction.trim();
+  }
+  return req(`/sessions/${sessionId}/ideas`, { method: "POST", body: JSON.stringify(body) });
 }
 
 export async function generateCounter(sessionId: string, targetNodeId: string): Promise<{ node: BramingNodeData }> {
