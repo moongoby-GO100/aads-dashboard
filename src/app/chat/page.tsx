@@ -13021,6 +13021,31 @@ export default function ChatPage() {
             📋 아이디어 메모
           </button>
 
+          {isInternalAdmin && (
+            <a
+              href="/braming"
+              target="_blank"
+              rel="noopener noreferrer"
+              title="브레인스토밍 새 창으로 열기"
+              aria-label="브레인스토밍 새 창으로 열기"
+              style={{
+                padding: "5px 10px",
+                fontSize: "12px",
+                background: "var(--ct-hover)",
+                border: "none",
+                borderRadius: "6px",
+                cursor: "pointer",
+                color: "var(--ct-text2)",
+                whiteSpace: "nowrap",
+                flexShrink: 0,
+                textDecoration: "none",
+                ...(screenSize === "mobile" ? { width: "100%", minHeight: "44px", fontSize: "16px", display: "flex", alignItems: "center", justifyContent: "center", boxSizing: "border-box" } : {}),
+              }}
+            >
+              🧠 브레인스토밍 ↗
+            </a>
+          )}
+
           {/* Artifact toggle */}
           <button
             onClick={() =>
