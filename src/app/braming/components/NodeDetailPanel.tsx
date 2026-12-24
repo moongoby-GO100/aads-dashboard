@@ -1,5 +1,6 @@
 "use client";
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
+import { editKey, saveDecision } from "./BramingNode";
 
 interface NodeData {
   id: string;
@@ -17,7 +18,7 @@ interface Props {
   onGenerateIdeas: (nodeId: string) => void;
   onGenerateCounter: (nodeId: string) => void;
   onExpandNode: (nodeId: string) => void;
-  onUpdateContent?: (nodeId: string, label: string, content: string) => void;
+  onUpdateContent?: (nodeId: string, label: string, content: string) => Promise<boolean>;
 }
 
 const TYPE_LABEL: Record<string, string> = {
@@ -26,17 +27,21 @@ const TYPE_LABEL: Record<string, string> = {
 };
 
 export default function NodeDetailPanel({ node, loading, onGenerateIdeas, onGenerateCounter, onExpandNode, onUpdateContent }: Props) {
+  const [saving, setSaving] = useState(false);
+  const savingRef = useRef(false);
+  const [error, setError] = useState(false);
   const [editing, setEditing] = useState(false);
   const [editLabel, setEditLabel] = useState("");
   const [editContent, setEditContent] = useState("");
 
   useEffect(() => {
     setEditing(false);
+    setError(false);
     if (node) {
       setEditLabel(node.label);
       setEditContent(node.content);
     }
-  }, [node?.id, node?.label, node?.content]);
+  }, [node?.id]);
 
   if (!node) {
     return (
@@ -46,25 +51,34 @@ export default function NodeDetailPanel({ node, loading, onGenerateIdeas, onGene
     );
   }
 
-  const handleSave = () => {
-    if (!onUpdateContent) return;
-    const labelChanged = editLabel.trim() !== node.label;
-    const contentChanged = editContent.trim() !== node.content;
-    if (labelChanged || contentChanged) {
-      onUpdateContent(node.id, editLabel.trim(), editContent.trim());
-    }
-    setEditing(false);
+  const handleSave = async () => {
+    if (!onUpdateContent || loading || savingRef.current) return;
+    const decision = saveDecision(editLabel, editContent, node.label, node.content);
+    if (decision === "invalid") return;
+    if (decision === "unchanged") { setEditing(false); setError(false); return; }
+    savingRef.current = true;
+    setSaving(true);
+    setError(false);
+    try {
+      if (await onUpdateContent(node.id, editLabel.trim(), editContent.trim())) setEditing(false);
+      else setError(true);
+    } catch { setError(true); }
+    finally { savingRef.current = false; setSaving(false); }
   };
 
   const handleCancel = () => {
+    if (savingRef.current) return;
     setEditLabel(node.label);
     setEditContent(node.content);
+    setError(false);
     setEditing(false);
   };
 
   const handleKeyDown = (e: React.KeyboardEvent) => {
-    if (e.key === "Escape") handleCancel();
-    if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) handleSave();
+    e.stopPropagation();
+    const action = editKey(e.key, e.ctrlKey, e.metaKey, e.nativeEvent.isComposing);
+    if (action === "cancel") { e.preventDefault(); handleCancel(); }
+    if (action === "save") { e.preventDefault(); void handleSave(); }
   };
 
   const btnBase: React.CSSProperties = {
@@ -84,7 +98,7 @@ export default function NodeDetailPanel({ node, loading, onGenerateIdeas, onGene
           {node.agentRole && <span style={{ fontSize: "11px", padding: "2px 6px", borderRadius: "4px", background: "rgba(99,102,241,0.15)", color: "var(--accent)" }}>{node.agentRole}</span>}
           {!editing && onUpdateContent && (
             <button
-              onClick={() => setEditing(true)}
+              onClick={() => { setEditLabel(node.label); setEditContent(node.content); setError(false); setEditing(true); }}
               style={{ marginLeft: "auto", padding: "4px 10px", borderRadius: "4px", border: "1px solid var(--border)", background: "transparent", color: "var(--text-secondary)", fontSize: "11px", cursor: "pointer" }}
             >
               ✏️ 수정
@@ -118,16 +132,18 @@ export default function NodeDetailPanel({ node, loading, onGenerateIdeas, onGene
                 fontFamily: "inherit",
               }}
             />
+            {error && <div role="alert">저장하지 못했습니다. 다시 시도해 주세요.</div>}
             <div style={{ display: "flex", gap: "8px", marginTop: "8px" }}>
               <button
                 onClick={handleSave}
-                disabled={loading}
+                disabled={loading || saving || !editLabel.trim()}
                 style={{ padding: "6px 14px", borderRadius: "6px", border: "none", background: "var(--accent, #6366f1)", color: "#fff", fontWeight: 600, fontSize: "12px", cursor: "pointer" }}
               >
                 저장 (Ctrl+Enter)
               </button>
               <button
                 onClick={handleCancel}
+                disabled={saving}
                 style={{ padding: "6px 14px", borderRadius: "6px", border: "1px solid var(--border)", background: "transparent", color: "var(--text-secondary)", fontSize: "12px", cursor: "pointer" }}
               >
                 취소 (Esc)

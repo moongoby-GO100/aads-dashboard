@@ -4,6 +4,7 @@ import dynamic from "next/dynamic";
 import type { Node, Edge } from "@xyflow/react";
 import SessionSidebar from "./components/SessionSidebar";
 import NodeDetailPanel from "./components/NodeDetailPanel";
+import { updateSelectedNode } from "./components/BramingNode";
 import {
   createSession,
   getSessionGraph,
@@ -158,18 +159,25 @@ export default function BramingPage() {
   }, [session, loadGraph]);
 
   const handleUpdateContent = useCallback(async (nodeId: string, label: string, content: string) => {
-    if (!session) return;
+    if (!session) return false;
+    const isTopic = nodesRef.current.find((n) => n.id === nodeId)?.data.nodeType === "topic";
     setLoading(true);
     try {
       await updateNodeContent(session.id, nodeId, { label, content });
-      setSelectedNode((prev) => prev ? { ...prev, label, content } : null);
+      setSelectedNode((prev) => updateSelectedNode(prev, nodeId, label, content));
       setNodes((prev) =>
         prev.map((n) =>
           n.id === nodeId ? { ...n, data: { ...n.data, label, content } } : n,
         ),
       );
+      if (isTopic) {
+        setSession((prev) => prev?.id === session.id ? { ...prev, title: label } : prev);
+        setRefreshKey((k) => k + 1);
+      }
+      return true;
     } catch (e) {
       console.error("노드 수정 실패:", e);
+      return false;
     } finally {
       setLoading(false);
     }
@@ -234,7 +242,7 @@ export default function BramingPage() {
             </div>
           ) : (
             <>
-              <BramingCanvas nodes={nodes} edges={edges} onNodeClick={handleNodeClick} />
+              <BramingCanvas nodes={nodes} edges={edges} onNodeClick={handleNodeClick} onUpdateContent={handleUpdateContent} loading={loading} />
               <NodeDetailPanel
                 node={selectedNode}
                 loading={loading}

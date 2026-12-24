@@ -48,11 +48,14 @@ interface Props {
   nodes: Node[];
   edges: Edge[];
   onNodeClick: (nodeId: string, nodeData: Record<string, unknown>) => void;
+  onUpdateContent: (nodeId: string, label: string, content: string) => Promise<boolean>;
+  loading: boolean;
 }
 
-export default function BramingCanvas({ nodes: initialNodes, edges: initialEdges, onNodeClick }: Props) {
+export default function BramingCanvas({ nodes: initialNodes, edges: initialEdges, onNodeClick, onUpdateContent, loading }: Props) {
   const [nodes, setNodes, onNodesChange] = useNodesState(initialNodes);
   const [edges, setEdges, onEdgesChange] = useEdgesState(initialEdges);
+  const [editingId, setEditingId] = useState<string | null>(null);
   const [collapsedIds, setCollapsedIds] = useState<Set<string>>(new Set());
   const prevNodesRef = useRef(initialNodes);
 
@@ -87,14 +90,16 @@ export default function BramingCanvas({ nodes: initialNodes, edges: initialEdges
       .filter((n) => !hiddenIds.has(n.id))
       .map((n) => ({
         ...n,
+        zIndex: editingId === n.id ? 1000 : n.zIndex,
         data: {
           ...n.data,
           collapsed: collapsedIds.has(n.id),
           onToggleCollapse: toggleCollapse,
           nodeId: n.id,
+          onUpdateContent, loading, onEditing: setEditingId,
         },
       })),
-    [nodes, hiddenIds, collapsedIds, toggleCollapse],
+    [nodes, hiddenIds, collapsedIds, toggleCollapse, editingId, onUpdateContent, loading],
   );
 
   const visibleEdges = useMemo(() =>
@@ -115,6 +120,8 @@ export default function BramingCanvas({ nodes: initialNodes, edges: initialEdges
         onEdgesChange={onEdgesChange}
         onNodeClick={handleNodeClick}
         nodeTypes={nodeTypes}
+        zoomOnDoubleClick={false}
+        deleteKeyCode={null}
         fitView
         fitViewOptions={{ padding: 0.3 }}
         proOptions={{ hideAttribution: true }}

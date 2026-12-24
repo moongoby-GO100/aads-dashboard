@@ -1,5 +1,5 @@
 "use client";
-import { memo } from "react";
+import { memo, useRef, useState } from "react";
 import { Handle, Position, type NodeProps } from "@xyflow/react";
 
 const TYPE_STYLES: Record<string, { bg: string; border: string; icon: string }> = {
@@ -12,7 +12,23 @@ const TYPE_STYLES: Record<string, { bg: string; border: string; icon: string }> 
   ceo_pick:    { bg: "#7c3aed", border: "#facc15", icon: "👑" },
 };
 
-function BramingNodeComponent({ data, selected }: NodeProps) {
+export function saveDecision(label: string, content: string, originalLabel: string, originalContent: string) {
+  if (!label.trim()) return "invalid";
+  return label.trim() === originalLabel && content.trim() === originalContent ? "unchanged" : "save";
+}
+
+export function editKey(key: string, ctrl: boolean, meta: boolean, composing: boolean) {
+  if (composing) return null;
+  if (key === "Escape") return "cancel";
+  if (key === "Enter" && (ctrl || meta)) return "save";
+  return null;
+}
+
+export function updateSelectedNode<T extends { id: string; label: string; content: string }>(node: T | null, id: string, label: string, content: string): T | null {
+  return node?.id === id ? { ...node, label, content } : node;
+}
+
+export function BramingNodeComponent({ data, selected }: NodeProps) {
   const nodeType = (data.nodeType as string) || "idea";
   const style = TYPE_STYLES[nodeType] || TYPE_STYLES.idea;
   const isCeoPick = nodeType === "ceo_pick";
@@ -22,15 +38,53 @@ function BramingNodeComponent({ data, selected }: NodeProps) {
   const onToggleCollapse = data.onToggleCollapse as ((nodeId: string) => void) | undefined;
   const nodeId = data.nodeId as string;
 
+  const [editing, setEditing] = useState(false);
+  const [label, setLabel] = useState("");
+  const [content, setContent] = useState("");
+  const [error, setError] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const savingRef = useRef(false);
+  const onUpdate = data.onUpdateContent as (id: string, label: string, content: string) => Promise<boolean>;
+  const onEditing = data.onEditing as (id: string | null) => void;
+  const loading = Boolean(data.loading);
+  const originalLabel = String(data.label || "");
+  const originalContent = String(data.content || "");
+  const startEdit = () => {
+    if (editing) return;
+    setLabel(originalLabel); setContent(originalContent); setError(false);
+    setEditing(true); onEditing(nodeId);
+  };
+  const closeEdit = () => { setEditing(false); setError(false); onEditing(null); };
+  const save = async () => {
+    if (savingRef.current || loading) return;
+    const decision = saveDecision(label, content, originalLabel, originalContent);
+    if (decision === "invalid") return;
+    if (decision === "unchanged") { closeEdit(); return; }
+    savingRef.current = true; setSaving(true); setError(false);
+    try {
+      if (await onUpdate(nodeId, label.trim(), content.trim())) closeEdit();
+      else setError(true);
+    } catch { setError(true); }
+    finally { savingRef.current = false; setSaving(false); }
+  };
+  const onKeyDown = (e: React.KeyboardEvent) => {
+    e.stopPropagation();
+    const action = editKey(e.key, e.ctrlKey, e.metaKey, e.nativeEvent.isComposing);
+    if (action === "cancel" && !savingRef.current) { e.preventDefault(); closeEdit(); }
+    if (action === "save") { e.preventDefault(); void save(); }
+  };
+
   return (
     <div
+      onDoubleClick={(e) => { e.stopPropagation(); startEdit(); }}
       style={{
         background: style.bg + "dd",
         border: "2px solid " + (selected ? "#fff" : style.border),
-        borderRadius: isTopic ? "50%" : "12px",
+        borderRadius: isTopic && !editing ? "50%" : "12px",
         padding: isTopic ? "16px" : "10px 14px",
-        minWidth: isTopic ? "100px" : "160px",
-        maxWidth: "220px",
+        minWidth: editing ? "320px" : isTopic ? "100px" : "160px",
+        maxWidth: editing ? "320px" : "220px",
+        boxSizing: "border-box",
         textAlign: "center",
         cursor: "pointer",
         boxShadow: isCeoPick
@@ -43,6 +97,17 @@ function BramingNodeComponent({ data, selected }: NodeProps) {
       }}
     >
       <Handle type="target" position={Position.Top} style={{ background: style.border, width: 8, height: 8 }} />
+      {editing ? (
+        <div className="nodrag nopan nowheel" onKeyDown={onKeyDown} onClick={(e) => e.stopPropagation()}>
+          <input aria-label="제목" value={label} onChange={(e) => setLabel(e.target.value)} autoFocus style={{ width: "100%", boxSizing: "border-box", marginBottom: 8, padding: 8 }} />
+          <textarea aria-label="내용" value={content} onChange={(e) => setContent(e.target.value)} style={{ width: "100%", boxSizing: "border-box", minHeight: 100, padding: 8 }} />
+          {error && <div role="alert">저장하지 못했습니다. 다시 시도해 주세요.</div>}
+          <div style={{ display: "flex", gap: 8 }}>
+            <button aria-label="저장" disabled={!label.trim() || loading || saving} onClick={save} style={{ minWidth: 44, minHeight: 44 }}>저장</button>
+            <button aria-label="취소" disabled={saving} onClick={closeEdit} style={{ minWidth: 44, minHeight: 44 }}>취소</button>
+          </div>
+        </div>
+      ) : <>
       <div style={{ fontSize: isTopic ? "20px" : "14px", marginBottom: "2px" }}>{style.icon}</div>
       <div
         style={{
@@ -61,6 +126,8 @@ function BramingNodeComponent({ data, selected }: NodeProps) {
           {data.agentRole}
         </div>
       )}
+      {selected && <button className="nodrag nopan" aria-label="수정" onClick={(e) => { e.stopPropagation(); startEdit(); }} style={{ minWidth: 44, minHeight: 44 }}>수정</button>}
+      </>}
       <Handle type="source" position={Position.Bottom} style={{ background: style.border, width: 8, height: 8 }} />
       {childCount > 0 && onToggleCollapse && (
         <button
