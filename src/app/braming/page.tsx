@@ -35,6 +35,7 @@ const BramingCanvas = dynamic(() => import("./components/BramingCanvas"), { ssr:
 
 const MODEL_KEY = "aads_braming_model";
 const SESSION_KEY = "aads_braming_session";
+const SESSION_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const DELETE_UNDO_MS = 12_000;
 
 type Undo = { id: number; sessionId: string; nodeId: string } & (
@@ -49,6 +50,12 @@ function readPreference(key: string) {
 
 function writePreference(key: string, value: string) {
   try { window.localStorage.setItem(key, value); } catch { /* Preferences are optional. */ }
+}
+
+function updateSessionUrl(sessionId: string) {
+  const url = new URL(window.location.href);
+  url.searchParams.set("session", sessionId);
+  window.history.replaceState(window.history.state, "", url);
 }
 
 function errorMessage(error: unknown) {
@@ -159,7 +166,12 @@ export default function BramingPage() {
     const unsubscribe = onSessionListError((cause) => reportError("세션 목록을 불러오지 못했습니다", cause));
     setRememberedModel(readPreference(MODEL_KEY));
     void loadModels();
-    const sessionId = readPreference(SESSION_KEY);
+    const linkedSession = new URL(window.location.href).searchParams.get("session");
+    if (linkedSession !== null && !SESSION_UUID.test(linkedSession)) {
+      setError("링크의 주제를 찾을 수 없습니다");
+      return unsubscribe;
+    }
+    const sessionId = linkedSession ?? readPreference(SESSION_KEY);
     if (sessionId) void runOperation("세션을 불러오지 못했습니다", async () => { await loadGraph(sessionId, false); });
     return unsubscribe;
   }, [loadGraph, loadModels, reportError, runOperation]);
@@ -221,6 +233,7 @@ export default function BramingPage() {
       setNewTopic("");
       setRefreshKey((key) => key + 1);
       writePreference(SESSION_KEY, created.id);
+      updateSessionUrl(created.id);
       await refreshGraph(created.id, false);
     }, modelLabel(models, newModel));
   };
@@ -228,6 +241,7 @@ export default function BramingPage() {
   const handleSelectSession = (selected: BramingSession) => {
     void runOperation("세션을 불러오지 못했습니다", async () => {
       await loadGraph(selected.id, selected.id === session?.id);
+      updateSessionUrl(selected.id);
       setShowSessions(false);
     });
   };

@@ -127,9 +127,11 @@ beforeEach(() => {
   request.mockReset();
   confirm.mockClear();
   const localStorage = { getItem: (key: string) => store.get(key) ?? null, setItem: (key: string, value: string) => { store.set(key, value); } };
+  const location = new URL("https://example.com/braming");
+  const history = { state: null, replaceState: (_state: unknown, _unused: string, url: string | URL) => { location.href = String(url); } };
   vi.stubGlobal("localStorage", localStorage);
   vi.stubGlobal("window", {
-    localStorage, confirm,
+    localStorage, confirm, location, history,
     setTimeout: (...args: Parameters<typeof setTimeout>) => setTimeout(...args),
     clearTimeout: (...args: Parameters<typeof clearTimeout>) => clearTimeout(...args),
     setInterval: (...args: Parameters<typeof setInterval>) => setInterval(...args),
@@ -256,6 +258,55 @@ describe("상자 유형과 하위 개수", () => {
 });
 
 describe("브레인스토밍 요청과 화면 상태", () => {
+  it("링크 주제를 저장된 주제보다 먼저 연다", async () => {
+    const id = "12345678-1234-1234-1234-123456789abc";
+    window.history.replaceState(null, "", `https://example.com/braming?session=${id}`);
+    store.set("aads_braming_session", "s");
+    const render = setup({ [`GET /sessions/${id}`]: () => ok({ session: { ...session, id }, nodes: [], edges: [] }) });
+    render();
+    await flush();
+    expect(element(render(), SessionSidebar).props.activeSessionId).toBe(id);
+    expect(request.mock.calls.some(([key]) => key === "GET /sessions/s")).toBe(false);
+    expect(store.get("aads_braming_session")).toBe(id);
+  });
+
+  it("링크가 없으면 저장된 주제를 연다", async () => {
+    store.set("aads_braming_session", "s");
+    const render = setup();
+    render();
+    await flush();
+    expect(element(render(), SessionSidebar).props.activeSessionId).toBe("s");
+    expect(request.mock.calls.some(([key]) => key === "GET /sessions/s")).toBe(true);
+  });
+
+  it("잘못된 링크는 주제를 요청하지 않고 저장값을 보존하며 다른 주제를 선택할 수 있다", async () => {
+    window.history.replaceState(null, "", "https://example.com/braming?session=invalid&other=kept#graph");
+    store.set("aads_braming_session", "saved");
+    const render = setup();
+    render();
+    await flush();
+    expect(request.mock.calls.filter(([key]) => key.startsWith("GET /sessions/"))).toHaveLength(0);
+    expect(alerts(render())).toContain("링크의 주제를 찾을 수 없습니다");
+    expect(store.get("aads_braming_session")).toBe("saved");
+    (element(render(), SessionSidebar).props.onSelect as (value: typeof session) => void)(session);
+    await flush();
+    expect(element(render(), SessionSidebar).props.activeSessionId).toBe("s");
+    expect(window.location.search).toBe("?session=s&other=kept");
+    expect(window.location.hash).toBe("#graph");
+  });
+
+  it("링크 주제를 불러오지 못하면 다른 주제를 열지 않고 저장값을 보존한다", async () => {
+    const id = "12345678-1234-1234-1234-123456789abc";
+    window.history.replaceState(null, "", `https://example.com/braming?session=${id}`);
+    store.set("aads_braming_session", "s");
+    const render = setup({ [`GET /sessions/${id}`]: () => fail("주제가 없습니다", 404) });
+    render();
+    await flush();
+    expect(element(render(), SessionSidebar).props.activeSessionId).toBeNull();
+    expect(alerts(render()).some((message) => message.includes("세션을 불러오지 못했습니다"))).toBe(true);
+    expect(request.mock.calls.some(([key]) => key === "GET /sessions/s")).toBe(false);
+    expect(store.get("aads_braming_session")).toBe("s");
+  });
   it("종합과 반박은 재생성 안내에서 제외하고 삭제 확인에는 포함한다", async () => {
     const nodes = [...baseNodes, graphNode("summary", "synthesis"), graphNode("expansion", "expansion")];
     const edges = [...baseEdges, { id: "e4", source: "topic", target: "summary" }, { id: "e5", source: "child", target: "expansion" }];
@@ -343,6 +394,7 @@ describe("브레인스토밍 요청과 화면 상태", () => {
     expect(JSON.parse(creation![1]!.body as string)).toEqual({ topic: "주제", config: { model: "other" } });
     expect(store.get("aads_braming_model")).toBe("other");
     expect(store.get("aads_braming_session")).toBe("s");
+    expect(window.location.search).toBe("?session=s");
   });
 
   it("하위 개수를 확인한 뒤 삭제하며 같은 묶음으로 복원한다", async () => {
