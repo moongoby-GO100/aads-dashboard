@@ -11,9 +11,27 @@ function headers(): Record<string, string> {
 
 async function req<T>(path: string, opts?: RequestInit): Promise<T> {
   const res = await fetch(`${BASE}/braming${path}`, { ...opts, headers: { ...headers(), ...opts?.headers } });
-  if (!res.ok) throw new Error(`API error: ${res.status}`);
+  if (!res.ok) {
+    const body = await res.json().catch(() => null);
+    const detail = typeof body?.detail === "string" ? body.detail.trim() : "";
+    throw new Error(detail || `요청에 실패했습니다 (${res.status}).`);
+  }
   return res.json();
 }
+
+export interface BramingModel {
+  value: string;
+  label: string;
+  provider: string;
+}
+
+export interface ModelCatalog {
+  default_model: string;
+  models: BramingModel[];
+}
+
+// The server owns the contents of restore batches.
+export type RestoreBatch = unknown;
 
 export interface BramingSession {
   id: string;
@@ -55,22 +73,80 @@ export interface GraphData {
       agentRole: string | null;
       cost: number;
       createdAt: string;
+      metadata?: { model?: string; history?: unknown[] };
     };
   }>;
   edges: Array<{
     id: string;
     source: string;
     target: string;
-    animated: boolean;
+    animated?: boolean;
   }>;
 }
 
-export async function createSession(topic: string): Promise<{ session: BramingSession }> {
-  return req("/sessions", { method: "POST", body: JSON.stringify({ topic }) });
+export function getDescendantIds(nodeId: string, edges: ReadonlyArray<{ source: string; target: string }>): Set<string> {
+  const children = new Map<string, string[]>();
+  for (const { source, target } of edges) {
+    const siblings = children.get(source);
+    if (siblings) siblings.push(target);
+    else children.set(source, [target]);
+  }
+  const visited = new Set([nodeId]);
+  const stack = [nodeId];
+  while (stack.length > 0) {
+    for (const child of children.get(stack.pop()!) ?? []) {
+      if (visited.has(child)) continue;
+      visited.add(child);
+      stack.push(child);
+    }
+  }
+  visited.delete(nodeId);
+  return visited;
+}
+
+export function getRegenerationCount(nodeId: string, nodeType: string, nodes: GraphData["nodes"], edges: GraphData["edges"]): number {
+  const childType = nodeType === "topic" ? "perspective" : nodeType === "perspective" ? "idea"
+    : ["idea", "counter", "expansion"].includes(nodeType) ? "expansion" : null;
+  if (!childType) return 0;
+  const matchingIds = new Set(nodes.filter((node) => node.data.nodeType === childType).map((node) => node.id));
+  const replaced = new Set<string>();
+  for (const edge of edges) {
+    if (edge.source !== nodeId || edge.target === nodeId || !matchingIds.has(edge.target)) continue;
+    replaced.add(edge.target);
+    for (const id of getDescendantIds(edge.target, edges)) if (id !== nodeId) replaced.add(id);
+  }
+  return replaced.size;
+}
+
+export async function listModels(): Promise<ModelCatalog> {
+  return req("/models");
+}
+
+export async function createSession(topic: string, model?: string): Promise<{ session: BramingSession }> {
+  return req("/sessions", {
+    method: "POST",
+    body: JSON.stringify(model ? { topic, config: { model } } : { topic }),
+  });
+}
+
+export async function updateSessionModel(sessionId: string, model: string): Promise<{ session: BramingSession }> {
+  return req(`/sessions/${sessionId}/model`, { method: "PUT", body: JSON.stringify({ model }) });
+}
+
+const sessionListErrorListeners = new Set<(error: unknown) => void>();
+
+export function onSessionListError(listener: (error: unknown) => void) {
+  sessionListErrorListeners.add(listener);
+  return () => { sessionListErrorListeners.delete(listener); };
 }
 
 export async function listSessions(limit = 20): Promise<{ items?: BramingSession[]; sessions?: BramingSession[] }> {
-  return req(`/sessions?limit=${limit}`);
+  try {
+    return await req(`/sessions?limit=${limit}`);
+  } catch (error) {
+    for (const listener of sessionListErrorListeners) listener(error);
+    throw error;
+  }
 }
 
 export async function getSessionGraph(sessionId: string): Promise<GraphData> {
@@ -106,4 +182,27 @@ export async function updateNodeContent(
     method: "PUT",
     body: JSON.stringify(data),
   });
+}
+
+export async function deleteNode(sessionId: string, nodeId: string): Promise<{ deleted_ids: string[]; batch: RestoreBatch }> {
+  return req(`/sessions/${sessionId}/nodes/${nodeId}`, { method: "DELETE" });
+}
+
+export async function restoreNodes(sessionId: string, batch: RestoreBatch): Promise<{ restored_ids: string[] }> {
+  return req(`/sessions/${sessionId}/restore`, { method: "POST", body: JSON.stringify({ batch }) });
+}
+
+export async function regenerateNode(sessionId: string, nodeId: string, instruction: string): Promise<{ node: BramingNodeData }> {
+  return req(`/sessions/${sessionId}/nodes/${nodeId}/regenerate`, { method: "POST", body: JSON.stringify({ instruction }) });
+}
+
+export async function revertNode(sessionId: string, nodeId: string): Promise<{ node: BramingNodeData }> {
+  return req(`/sessions/${sessionId}/nodes/${nodeId}/revert`, { method: "POST" });
+}
+
+export async function regenerateChildren(sessionId: string, nodeId: string, instruction: string): Promise<{
+  items: BramingNodeData[];
+  replaced_batch: RestoreBatch;
+}> {
+  return req(`/sessions/${sessionId}/nodes/${nodeId}/regenerate-children`, { method: "POST", body: JSON.stringify({ instruction }) });
 }

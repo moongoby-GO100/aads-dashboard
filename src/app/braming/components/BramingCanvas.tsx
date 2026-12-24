@@ -13,6 +13,7 @@ import {
 } from "@xyflow/react";
 import "@xyflow/react/dist/style.css";
 import BramingNodeComponent from "./BramingNode";
+import { getDescendantIds } from "../api";
 
 const nodeTypes = { braming: BramingNodeComponent };
 
@@ -21,41 +22,26 @@ const NODE_COLORS: Record<string, string> = {
   counter: "#dc2626", expansion: "#ea580c", synthesis: "#ca8a04", ceo_pick: "#7c3aed",
 };
 
-function getDescendantIds(nodeId: string, edges: Edge[]): Set<string> {
-  const childMap = new Map<string, string[]>();
-  for (const e of edges) {
-    const list = childMap.get(e.source);
-    if (list) list.push(e.target);
-    else childMap.set(e.source, [e.target]);
-  }
-  const result = new Set<string>();
-  const stack = [nodeId];
-  while (stack.length > 0) {
-    const current = stack.pop()!;
-    const children = childMap.get(current);
-    if (!children) continue;
-    for (const child of children) {
-      if (!result.has(child)) {
-        result.add(child);
-        stack.push(child);
-      }
-    }
-  }
-  return result;
-}
-
 interface Props {
   nodes: Node[];
   edges: Edge[];
-  onNodeClick: (nodeId: string, nodeData: Record<string, unknown>) => void;
+  selectedId: string | null;
+  inlineEditingIds: ReadonlySet<string>;
+  panelEditingId: string | null;
+  selectedSubtreeEditing: boolean;
+  onNodeClick: (nodeId: string) => void;
+  onInlineEditingChange: (nodeId: string, editing: boolean) => void;
   onUpdateContent: (nodeId: string, label: string, content: string) => Promise<boolean>;
+  onDelete: (nodeId: string) => void;
   loading: boolean;
 }
 
-export default function BramingCanvas({ nodes: initialNodes, edges: initialEdges, onNodeClick, onUpdateContent, loading }: Props) {
+export default function BramingCanvas({
+  nodes: initialNodes, edges: initialEdges, selectedId, inlineEditingIds, panelEditingId,
+  selectedSubtreeEditing, onNodeClick, onInlineEditingChange, onUpdateContent, onDelete, loading,
+}: Props) {
   const [nodes, setNodes, onNodesChange] = useNodesState(initialNodes);
   const [edges, setEdges, onEdgesChange] = useEdgesState(initialEdges);
-  const [editingId, setEditingId] = useState<string | null>(null);
   const [collapsedIds, setCollapsedIds] = useState<Set<string>>(new Set());
   const prevNodesRef = useRef(initialNodes);
 
@@ -68,13 +54,15 @@ export default function BramingCanvas({ nodes: initialNodes, edges: initialEdges
   }, [initialNodes, initialEdges, setNodes, setEdges]);
 
   const toggleCollapse = useCallback((nodeId: string) => {
+    const descendants = getDescendantIds(nodeId, initialEdges);
+    if ([...inlineEditingIds].some((id) => descendants.has(id))) return;
     setCollapsedIds((prev) => {
       const next = new Set(prev);
       if (next.has(nodeId)) next.delete(nodeId);
       else next.add(nodeId);
       return next;
     });
-  }, []);
+  }, [initialEdges, inlineEditingIds]);
 
   const hiddenIds = useMemo(() => {
     const hidden = new Set<string>();
@@ -90,16 +78,22 @@ export default function BramingCanvas({ nodes: initialNodes, edges: initialEdges
       .filter((n) => !hiddenIds.has(n.id))
       .map((n) => ({
         ...n,
-        zIndex: editingId === n.id ? 1000 : n.zIndex,
+        selected: selectedId === n.id,
+        zIndex: inlineEditingIds.has(n.id) ? 1000 : n.zIndex,
         data: {
           ...n.data,
           collapsed: collapsedIds.has(n.id),
           onToggleCollapse: toggleCollapse,
           nodeId: n.id,
-          onUpdateContent, loading, onEditing: setEditingId,
+          onUpdateContent,
+          loading,
+          panelEditing: panelEditingId === n.id,
+          deleteDisabled: selectedId === n.id && selectedSubtreeEditing,
+          onDelete,
+          onEditing: (id: string | null) => onInlineEditingChange(n.id, id !== null),
         },
       })),
-    [nodes, hiddenIds, collapsedIds, toggleCollapse, editingId, onUpdateContent, loading],
+    [nodes, hiddenIds, collapsedIds, toggleCollapse, selectedId, inlineEditingIds, panelEditingId, selectedSubtreeEditing, onUpdateContent, onDelete, onInlineEditingChange, loading],
   );
 
   const visibleEdges = useMemo(() =>
@@ -108,11 +102,11 @@ export default function BramingCanvas({ nodes: initialNodes, edges: initialEdges
   );
 
   const handleNodeClick = useCallback((_event: React.MouseEvent, node: Node) => {
-    onNodeClick(node.id, node.data as Record<string, unknown>);
+    onNodeClick(node.id);
   }, [onNodeClick]);
 
   return (
-    <div style={{ flex: 1, height: "100%" }}>
+    <div style={{ flex: 1, minHeight: 0 }}>
       <ReactFlow
         nodes={visibleNodes}
         edges={visibleEdges}
@@ -125,7 +119,7 @@ export default function BramingCanvas({ nodes: initialNodes, edges: initialEdges
         fitView
         fitViewOptions={{ padding: 0.3 }}
         proOptions={{ hideAttribution: true }}
-        style={{ background: "#0f0f23" }}
+        style={{ background: "var(--bg-primary)" }}
       >
         <Background variant={BackgroundVariant.Dots} gap={20} size={1} color="#1e1e3a" />
         <Controls

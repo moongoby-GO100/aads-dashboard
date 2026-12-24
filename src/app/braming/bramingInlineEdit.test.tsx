@@ -1,14 +1,14 @@
 import type { ReactElement, ReactNode } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-const probe = vi.hoisted(() => ({ values: [] as unknown[], index: 0, ref: { current: false } }));
+const probe = vi.hoisted(() => ({ values: [] as unknown[], index: 0, refs: [] as Array<{ current: boolean }>, refIndex: 0 }));
 vi.mock("react", async (original) => {
   const actual = await original<typeof import("react")>();
   return { ...actual, useState: (initial: unknown) => {
     const i = probe.index++;
     if (!(i in probe.values)) probe.values[i] = initial;
     return [probe.values[i], (value: unknown) => { probe.values[i] = value; }];
-  }, useRef: () => probe.ref };
+  }, useRef: (initial: boolean) => probe.refs[probe.refIndex++] ??= { current: initial } };
 });
 import { BramingNodeComponent, editKey, saveDecision, updateSelectedNode } from "./components/BramingNode";
 
@@ -22,13 +22,36 @@ function find(node: ReactNode, predicate: (element: Element) => boolean): Elemen
 const update = vi.fn();
 const editing = vi.fn();
 const props = { data: { nodeId: "a", label: "제목", content: "내용", nodeType: "topic", onUpdateContent: update, onEditing: editing }, selected: true };
-const render = () => { probe.index = 0; return BramingNodeComponent(props as never) as Element; };
+const render = () => { probe.index = 0; probe.refIndex = 0; return BramingNodeComponent(props as never) as Element; };
 const button = (tree: Element, label: string) => find(tree, (el) => el.props["aria-label"] === label)[0];
 const open = () => { (button(render(), "수정").props.onClick as (e: unknown) => void)({ stopPropagation() {} }); };
 const setValue = (label: string, value: string) => { (button(render(), label).props.onChange as (e: unknown) => void)({ target: { value } }); };
 
-beforeEach(() => { probe.values = []; probe.ref.current = false; update.mockReset(); editing.mockReset(); });
+beforeEach(() => { probe.values = []; probe.refs = []; update.mockReset(); editing.mockReset(); });
 describe("인라인 편집", () => {
+  it("상자 영역을 더블클릭하면 편집을 연다", () => {
+    const tree = render();
+    const target = { closest: () => null };
+    (tree.props.onClickCapture as (e: unknown) => void)({ detail: 1, target });
+    (tree.props.onDoubleClick as (e: unknown) => void)({ target, stopPropagation() {} });
+    expect(button(render(), "제목")).toBeDefined();
+  });
+  it.each(["수정", "저장", "취소", "상자 삭제", "접기"]) ("%s 버튼에서 시작한 더블클릭은 편집을 다시 열지 않는다", async (name) => {
+    const customProps = { ...props, data: { ...props.data, nodeType: "idea", childCount: 1, onToggleCollapse: vi.fn(), onDelete: vi.fn() } };
+    const draw = () => { probe.index = 0; probe.refIndex = 0; return BramingNodeComponent(customProps as never) as Element; };
+    if (name === "저장" || name === "취소") (button(draw(), "수정").props.onClick as (e: unknown) => void)({ stopPropagation() {} });
+    const tree = draw();
+    const targetButton = name === "접기" ? find(tree, (el) => typeof el.props.title === "string" && el.props.title.startsWith("접기"))[0] : button(tree, name);
+    const buttonTarget = { closest: () => ({}) };
+    const areaTarget = { closest: () => null };
+    (tree.props.onClickCapture as (e: unknown) => void)({ detail: 1, target: buttonTarget });
+    await (targetButton.props.onClick as (e: unknown) => unknown)({ stopPropagation() {} });
+    const next = draw();
+    (next.props.onClickCapture as (e: unknown) => void)({ detail: 2, target: areaTarget });
+    (next.props.onDoubleClick as (e: unknown) => void)({ target: areaTarget, stopPropagation() {} });
+    expect(editing).toHaveBeenCalledTimes(name === "수정" || name === "저장" || name === "취소" ? (name === "수정" ? 1 : 2) : 0);
+    if (name === "저장" || name === "취소" || name === "상자 삭제" || name === "접기") expect(button(draw(), "제목")).toBeUndefined();
+  });
   it("선택한 topic의 수정 버튼으로 입력 화면을 표시한다", () => {
     open(); const tree = render();
     expect(button(tree, "제목")).toBeDefined(); expect(button(tree, "내용")).toBeDefined();

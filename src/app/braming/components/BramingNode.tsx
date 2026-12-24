@@ -1,6 +1,6 @@
 "use client";
 import { memo, useRef, useState } from "react";
-import { Handle, Position, type NodeProps } from "@xyflow/react";
+import { Handle, NodeToolbar, Position, type NodeProps } from "@xyflow/react";
 
 const TYPE_STYLES: Record<string, { bg: string; border: string; icon: string }> = {
   topic:       { bg: "#7c3aed", border: "#a78bfa", icon: "🎯" },
@@ -44,13 +44,16 @@ export function BramingNodeComponent({ data, selected }: NodeProps) {
   const [error, setError] = useState(false);
   const [saving, setSaving] = useState(false);
   const savingRef = useRef(false);
+  const doubleClickStartedOnButton = useRef(false);
   const onUpdate = data.onUpdateContent as (id: string, label: string, content: string) => Promise<boolean>;
   const onEditing = data.onEditing as (id: string | null) => void;
+  const onDelete = data.onDelete as ((id: string) => void) | undefined;
   const loading = Boolean(data.loading);
+  const editDisabled = loading || Boolean(data.panelEditing);
   const originalLabel = String(data.label || "");
   const originalContent = String(data.content || "");
   const startEdit = () => {
-    if (editing) return;
+    if (editing || editDisabled) return;
     setLabel(originalLabel); setContent(originalContent); setError(false);
     setEditing(true); onEditing(nodeId);
   };
@@ -76,7 +79,14 @@ export function BramingNodeComponent({ data, selected }: NodeProps) {
 
   return (
     <div
-      onDoubleClick={(e) => { e.stopPropagation(); startEdit(); }}
+      onClickCapture={(e) => {
+        if (e.detail === 1) doubleClickStartedOnButton.current = (e.target as Element).closest("button") !== null;
+      }}
+      onDoubleClick={(e) => {
+        e.stopPropagation();
+        if (!doubleClickStartedOnButton.current && !(e.target as Element).closest("button")) startEdit();
+        doubleClickStartedOnButton.current = false;
+      }}
       style={{
         background: style.bg + "dd",
         border: "2px solid " + (selected ? "#fff" : style.border),
@@ -126,22 +136,40 @@ export function BramingNodeComponent({ data, selected }: NodeProps) {
           {data.agentRole}
         </div>
       )}
-      {selected && <button className="nodrag nopan" aria-label="수정" onClick={(e) => { e.stopPropagation(); startEdit(); }} style={{ minWidth: 44, minHeight: 44 }}>수정</button>}
       </>}
+      {selected && !editing && (
+        <button className="braming-button nodrag nopan" aria-label="수정" disabled={editDisabled} onClick={(e) => { e.stopPropagation(); startEdit(); }} style={{ minWidth: 44, minHeight: 44, marginTop: 4 }}>수정</button>
+      )}
+      {selected && !isTopic && onDelete && (
+        <NodeToolbar position={Position.Right} offset={4}>
+          <button
+            type="button"
+            className="braming-button nodrag nopan"
+            aria-label="상자 삭제"
+            title="상자 삭제"
+            disabled={loading || editing || Boolean(data.deleteDisabled)}
+            onClick={(event) => { event.stopPropagation(); onDelete(nodeId); }}
+            style={{ minWidth: 44, minHeight: 44 }}
+          >
+            <span aria-hidden="true">🗑</span>
+          </button>
+        </NodeToolbar>
+      )}
       <Handle type="source" position={Position.Bottom} style={{ background: style.border, width: 8, height: 8 }} />
       {childCount > 0 && onToggleCollapse && (
         <button
+          className="nodrag nopan"
           onClick={(e) => {
             e.stopPropagation();
             onToggleCollapse(nodeId);
           }}
           style={{
             position: "absolute",
-            bottom: "-12px",
+            bottom: "-22px",
             left: "50%",
             transform: "translateX(-50%)",
-            width: "24px",
-            height: "24px",
+            width: "44px",
+            height: "44px",
             borderRadius: "50%",
             border: "2px solid " + style.border,
             background: style.bg,
@@ -156,6 +184,7 @@ export function BramingNodeComponent({ data, selected }: NodeProps) {
             padding: 0,
           }}
           title={collapsed ? `펼치기 (${childCount}개)` : `접기 (${childCount}개)`}
+          aria-label={collapsed ? `하위 상자 ${childCount}개 펼치기` : `하위 상자 ${childCount}개 접기`}
         >
           {collapsed ? `+${childCount}` : "−"}
         </button>
