@@ -10,6 +10,7 @@ import { getMe, type CurrentUser } from "@/lib/auth";
 const INTERNAL_ADMIN_PATH_PREFIXES = [
   "/",
   "/admin",
+  "/braming",
   "/assistant",
   "/project-status",
   "/conversations",
@@ -27,6 +28,7 @@ const INTERNAL_ADMIN_PATH_PREFIXES = [
 ];
 
 function isInternalAdminPath(pathname: string): boolean {
+  if (pathname === "/braming/shared" || pathname.startsWith("/braming/shared/")) return false;
   return INTERNAL_ADMIN_PATH_PREFIXES.some((prefix) => (
     prefix === "/" ? pathname === "/" : pathname === prefix || pathname.startsWith(`${prefix}/`)
   ));

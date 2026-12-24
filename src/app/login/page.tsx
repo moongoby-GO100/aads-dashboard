@@ -5,8 +5,10 @@ import Link from "next/link";
 import { getMe, login } from "@/lib/auth";
 
 function isInternalAdminPath(pathname: string): boolean {
+  if (pathname === "/braming/shared" || pathname.startsWith("/braming/shared/")) return false;
   const adminPrefixes = [
     "/admin",
+    "/braming",
     "/project-status",
     "/conversations",
     "/channels",
