@@ -155,6 +155,11 @@ export function BramingNodeComponent({ data, selected }: NodeProps) {
           </button>
         </NodeToolbar>
       )}
+      {selected && ["topic", "perspective", "idea", "counter", "expansion"].includes(nodeType) && Boolean(data.onAddChild) && (
+        <NodeToolbar position={Position.Left} offset={4}>
+          <button type="button" className="braming-button nodrag nopan" aria-label="하위 상자 직접 추가" title="하위 상자 직접 추가" disabled={loading || editing} onClick={(event) => { event.stopPropagation(); (data.onAddChild as (id: string) => void)(nodeId); }} style={{ minWidth: 44, minHeight: 44 }}>+</button>
+        </NodeToolbar>
+      )}
       <Handle type="source" position={Position.Bottom} style={{ background: style.border, width: 8, height: 8 }} />
       {childCount > 0 && onToggleCollapse && (
         <button

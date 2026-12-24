@@ -209,6 +209,42 @@ describe("상자 유형과 하위 개수", () => {
     expect(getDescendantIds("child", edges).size).toBe(3);
   });
 
+  it("직접 작성 상자와 그 하위는 교체 개수에서 제외한다", () => {
+    const nodes = [
+      graphNode("topic", "topic"),
+      { ...graphNode("manual", "perspective"), data: { ...graphNode("manual", "perspective").data, metadata: { generated_from: "manual" } } },
+      graphNode("manual-child", "idea"),
+      graphNode("manual-grandchild", "expansion"),
+      graphNode("generated", "perspective"),
+      graphNode("generated-child", "idea"),
+    ];
+    const edges = [
+      { id: "m1", source: "topic", target: "manual" },
+      { id: "m2", source: "manual", target: "manual-child" },
+      { id: "m3", source: "manual-child", target: "manual-grandchild" },
+      { id: "g1", source: "topic", target: "generated" },
+      { id: "g2", source: "generated", target: "generated-child" },
+    ];
+    expect(getRegenerationCount("topic", "topic", nodes, edges)).toBe(2);
+  });
+
+  it("직접 만든 손자가 있는 직계 가지 전체를 제외한다", () => {
+    const manual = graphNode("manual-grandchild", "expansion");
+    const nodes = [...baseNodes, { ...manual, data: { ...manual.data, metadata: { generated_from: "manual" } } }, graphNode("other", "perspective")];
+    const edges = [...baseEdges, { id: "m", source: "child", target: manual.id }, { id: "o", source: "topic", target: "other" }];
+    expect(getRegenerationCount("topic", "topic", nodes, edges)).toBe(1);
+  });
+
+  it("합성 상자에는 직접 추가를 표시하지 않고 허용 유형만 제공한다", () => {
+    const base = { loading: false, descendantCount: 0, inlineEditing: false, subtreeEditing: false,
+      onGenerateIdeas: vi.fn(), onGenerateCounter: vi.fn(), onExpandNode: vi.fn(), onEditingChange: vi.fn(), onDelete: vi.fn(), onRegenerate: vi.fn(), onAddChild: vi.fn() };
+    const synthesis = mount(() => NodeDetailPanel({ ...base, node: { id: "a", label: "a", content: "", nodeType: "synthesis", agentRole: null, cost: 0, createdAt: "" } }))();
+    expect(button(synthesis, "+ 하위 상자 직접 추가")).toBeUndefined();
+    const topic = mount(() => NodeDetailPanel({ ...base, node: { id: "a", label: "a", content: "", nodeType: "topic", agentRole: null, cost: 0, createdAt: "" } }));
+    click(button(topic(), "+ 하위 상자 직접 추가"));
+    expect(caption(topic())).toContain("관점");
+  });
+
   it("선택된 일반 상자에만 삭제 아이콘을 표시한다", () => {
     const render = (selected: boolean, nodeType: string, deleteDisabled = false) => mount(() => BramingNodeComponent({
       selected, data: { nodeId: "a", nodeType, onDelete: vi.fn(), deleteDisabled },
@@ -431,6 +467,32 @@ describe("브레인스토밍 요청과 화면 상태", () => {
     const tree = panel();
     expect(element(tree, "textarea").props.value).toBe("저장 전 초안");
     for (const name of ["이 상자 다시 생성", "하위 상자 다시 생성", "삭제"]) expect(button(tree, name).props.disabled).toBe(true);
+  });
+
+  it("직접 추가 저장 후 재조회가 실패해도 입력창을 닫고 한 번만 조회한다", async () => {
+    let graphCalls = 0;
+    let finishAdd!: (response: Response) => void;
+    const render = setup({
+      "GET /sessions/s": () => ++graphCalls === 1 ? ok({ session, nodes: baseNodes, edges: baseEdges }) : fail("조회 실패", 500),
+      "POST /sessions/s/nodes": () => new Promise((resolve) => { finishAdd = resolve; }),
+    });
+    await selectSession(render);
+    chooseNode(render(), "parent");
+    const panel = mount(() => NodeDetailPanel(panelProps(render())));
+    click(button(panel(), "+ 하위 상자 직접 추가"));
+    (element(panel(), "input").props.onChange as (event: unknown) => void)({ target: { value: "새 아이디어" } });
+    (element(panel(), "form").props.onSubmit as (event: unknown) => void)({ preventDefault() {} });
+    expect(panelProps(render()).loading).toBe(true);
+    expect(find(render(), (entry) => typeof entry.props.startedAt === "number")).toHaveLength(0);
+    panelProps(render()).onGenerateIdeas("parent");
+    panelProps(render()).onDelete("parent");
+    finishAdd(ok({ node: { id: "new" } }));
+    await flush();
+    expect(element(panel(), "form")).toBeUndefined();
+    expect(graphCalls).toBe(2);
+    expect(request.mock.calls.filter(([key]) => key === "POST /sessions/s/nodes")).toHaveLength(1);
+    expect(request.mock.calls.some(([key]) => key === "POST /sessions/s/ideas" || key === "DELETE /sessions/s/nodes/parent")).toBe(false);
+    expect(alerts(render())).toEqual([expect.stringContaining("세션을 불러오지 못했습니다")]);
   });
 
   it("생성 중 모델과 경과 시간을 표시하고 연속 실행을 차단한다", async () => {

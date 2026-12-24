@@ -1,5 +1,5 @@
 "use client";
-import React, { useState, useRef } from "react";
+import React, { useState, useRef, useEffect } from "react";
 import { editKey, saveDecision } from "./BramingNode";
 
 export interface NodeData {
@@ -10,7 +10,7 @@ export interface NodeData {
   agentRole: string | null;
   cost: number;
   createdAt: string;
-  metadata?: { model?: string; history?: unknown[] };
+  metadata?: { model?: string; history?: unknown[]; generated_from?: string };
 }
 
 export type Regeneration = "node" | "children";
@@ -29,6 +29,9 @@ interface Props {
   onDelete: (nodeId: string) => void;
   onRegenerate: (nodeId: string, mode: Regeneration, instruction: string) => Promise<boolean>;
   onUpdateContent?: (nodeId: string, label: string, content: string) => Promise<boolean>;
+  onAddChild?: (parentId: string, nodeType: "perspective" | "idea" | "expansion" | "counter", label: string, content: string) => Promise<boolean>;
+  addingChild?: boolean;
+  manualAddRequest?: number;
 }
 
 const TYPE_LABEL: Record<string, string> = {
@@ -38,7 +41,7 @@ const TYPE_LABEL: Record<string, string> = {
 
 export default function NodeDetailPanel({
   node, loading, descendantCount, inlineEditing, subtreeEditing, generatedModel,
-  onGenerateIdeas, onGenerateCounter, onExpandNode, onEditingChange, onDelete, onRegenerate, onUpdateContent,
+  onGenerateIdeas, onGenerateCounter, onExpandNode, onEditingChange, onDelete, onRegenerate, onUpdateContent, onAddChild, addingChild = false, manualAddRequest = 0,
 }: Props) {
   const [saving, setSaving] = useState(false);
   const savingRef = useRef(false);
@@ -48,6 +51,18 @@ export default function NodeDetailPanel({
   const [editContent, setEditContent] = useState("");
   const [regeneration, setRegeneration] = useState<Regeneration | null>(null);
   const [instruction, setInstruction] = useState("");
+  const [adding, setAdding] = useState(false);
+  const [addLabel, setAddLabel] = useState("");
+  const [addContent, setAddContent] = useState("");
+  const [addType, setAddType] = useState<"expansion" | "counter">("expansion");
+  const [addError, setAddError] = useState("");
+  const handledAddRequest = useRef(manualAddRequest);
+  useEffect(() => {
+    if (manualAddRequest !== handledAddRequest.current) {
+      handledAddRequest.current = manualAddRequest;
+      if (node && node.nodeType !== "synthesis") { setAdding(true); setAddLabel(""); setAddContent(""); setAddError(""); }
+    }
+  }, [manualAddRequest, node]);
 
   if (!node) {
     return (
@@ -89,6 +104,28 @@ export default function NodeDetailPanel({
   };
 
   const actionsDisabled = loading || editing || inlineEditing;
+  const allowedTypes = node.nodeType === "topic" ? ["perspective"] as const
+    : node.nodeType === "perspective" ? ["idea"] as const
+    : ["idea", "counter", "expansion"].includes(node.nodeType) ? ["expansion", "counter"] as const : [];
+  const startAdd = () => {
+    if (!onAddChild || !allowedTypes.length) return;
+    setAdding(true); setAddLabel(""); setAddContent(""); setAddError("");
+    if (allowedTypes.length === 1) setAddType(allowedTypes[0] as "expansion" | "counter");
+  };
+  const submitAdd = async () => {
+    if (!onAddChild || !addLabel.trim() || addingChild || loading) return;
+    setAddError("");
+    try {
+      if (await onAddChild(node.id, allowedTypes.length === 1 ? allowedTypes[0] : addType, addLabel.trim(), addContent.trim())) setAdding(false);
+      else setAddError("상자를 추가하지 못했습니다.");
+    } catch (cause) { setAddError(cause instanceof Error ? cause.message : "상자를 추가하지 못했습니다."); }
+  };
+  const addKeyDown = (event: React.KeyboardEvent) => {
+    event.stopPropagation();
+    const action = editKey(event.key, event.ctrlKey, event.metaKey, event.nativeEvent.isComposing);
+    if (action === "cancel" && !addingChild) { event.preventDefault(); setAdding(false); setAddError(""); }
+    if (action === "save") { event.preventDefault(); void submitAdd(); }
+  };
   const subtreeActionsDisabled = actionsDisabled || subtreeEditing;
   const showRegeneration = (mode: Regeneration) => {
     setInstruction("");
@@ -107,6 +144,7 @@ export default function NodeDetailPanel({
           <span style={{ fontSize: "12px", color: "var(--text-secondary)" }}>— {node.label}</span>
         )}
         {node.agentRole && <span style={{ fontSize: "11px", padding: "2px 6px", borderRadius: "4px", background: "rgba(99,102,241,0.15)", color: "var(--accent)" }}>{node.agentRole}</span>}
+        {node.metadata?.generated_from === "manual" && <span style={{ fontSize: 11, color: "var(--text-secondary)" }}>직접 작성</span>}
         {!editing && onUpdateContent && (
           <button
             className="braming-button"
@@ -178,6 +216,7 @@ export default function NodeDetailPanel({
         </>
       )}
       <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: "8px", marginTop: 8 }}>
+        {!editing && allowedTypes.length > 0 && onAddChild && <button className="braming-button" onClick={startAdd} disabled={actionsDisabled || addingChild}>+ 하위 상자 직접 추가</button>}
         {!editing && node.nodeType === "perspective" && (
           <button className="braming-button" onClick={() => onGenerateIdeas(node.id)} disabled={loading}>💡 아이디어 생성</button>
         )}
@@ -197,6 +236,17 @@ export default function NodeDetailPanel({
           <button className="braming-button" style={{ color: "var(--danger)" }} onClick={() => onDelete(node.id)} disabled={subtreeActionsDisabled}>삭제</button>
         )}
       </div>
+      {adding && (
+        <form onSubmit={(event) => { event.preventDefault(); void submitAdd(); }} onKeyDown={addKeyDown} style={{ display: "grid", gap: 8, marginTop: 8 }}>
+          <input className="braming-field aads-focus-border" aria-label="제목" placeholder="제목" value={addLabel} onChange={(event) => setAddLabel(event.target.value)} autoFocus />
+          <textarea className="braming-field aads-focus-border" aria-label="내용(선택)" placeholder="내용(선택)" value={addContent} onChange={(event) => setAddContent(event.target.value)} />
+          {allowedTypes.length === 1 ? <div style={{ fontSize: 13, color: "var(--text-secondary)" }}>{allowedTypes[0] === "perspective" ? "관점" : "아이디어"}</div> : (
+            <label style={{ display: "grid", gap: 4, fontSize: 13 }}>유형<select className="braming-field" aria-label="유형" value={addType} onChange={(event) => setAddType(event.target.value as "expansion" | "counter")}><option value="expansion">확장</option><option value="counter">반박</option></select></label>
+          )}
+          {addError && <div role="alert">{addError}</div>}
+          <div style={{ display: "flex", gap: 8 }}><button className="braming-button" type="submit" disabled={!addLabel.trim() || addingChild || loading}>추가</button><button className="braming-button" type="button" onClick={() => setAdding(false)} disabled={addingChild}>취소</button></div>
+        </form>
+      )}
       {regeneration && (
         <form onSubmit={(event) => { event.preventDefault(); void runRegeneration(); }} style={{ display: "grid", gap: 8, marginTop: 8 }}>
           {regeneration === "children" && (

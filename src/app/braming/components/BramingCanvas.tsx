@@ -34,11 +34,13 @@ interface Props {
   onUpdateContent: (nodeId: string, label: string, content: string) => Promise<boolean>;
   onDelete: (nodeId: string) => void;
   loading: boolean;
+  onAddChild: (nodeId: string) => void;
+  revealNodeId?: string | null;
 }
 
 export default function BramingCanvas({
   nodes: initialNodes, edges: initialEdges, selectedId, inlineEditingIds, panelEditingId,
-  selectedSubtreeEditing, onNodeClick, onInlineEditingChange, onUpdateContent, onDelete, loading,
+  selectedSubtreeEditing, onNodeClick, onInlineEditingChange, onUpdateContent, onDelete, loading, onAddChild, revealNodeId,
 }: Props) {
   const [nodes, setNodes, onNodesChange] = useNodesState(initialNodes);
   const [edges, setEdges, onEdgesChange] = useEdgesState(initialEdges);
@@ -52,6 +54,18 @@ export default function BramingCanvas({
       setEdges(initialEdges);
     }
   }, [initialNodes, initialEdges, setNodes, setEdges]);
+
+  useEffect(() => {
+    if (!revealNodeId) return;
+    const ancestors = new Set<string>();
+    let frontier = [revealNodeId];
+    while (frontier.length) {
+      const next = initialEdges.filter((edge) => frontier.includes(edge.target)).map((edge) => edge.source);
+      for (const id of next) if (!ancestors.has(id) && id !== revealNodeId) ancestors.add(id);
+      frontier = next.filter((id) => !ancestors.has(id));
+    }
+    setCollapsedIds((current) => new Set([...current].filter((id) => !ancestors.has(id))));
+  }, [revealNodeId, initialEdges]);
 
   const toggleCollapse = useCallback((nodeId: string) => {
     const descendants = getDescendantIds(nodeId, initialEdges);
@@ -90,10 +104,11 @@ export default function BramingCanvas({
           panelEditing: panelEditingId === n.id,
           deleteDisabled: selectedId === n.id && selectedSubtreeEditing,
           onDelete,
+          onAddChild,
           onEditing: (id: string | null) => onInlineEditingChange(n.id, id !== null),
         },
       })),
-    [nodes, hiddenIds, collapsedIds, toggleCollapse, selectedId, inlineEditingIds, panelEditingId, selectedSubtreeEditing, onUpdateContent, onDelete, onInlineEditingChange, loading],
+    [nodes, hiddenIds, collapsedIds, toggleCollapse, selectedId, inlineEditingIds, panelEditingId, selectedSubtreeEditing, onUpdateContent, onDelete, onAddChild, onInlineEditingChange, loading],
   );
 
   const visibleEdges = useMemo(() =>

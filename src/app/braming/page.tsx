@@ -17,6 +17,7 @@ import {
   expandNode,
   synthesizeSession,
   updateNodeContent,
+  createManualNode,
   deleteNode,
   restoreNodes,
   regenerateNode,
@@ -85,10 +86,13 @@ export default function BramingPage() {
   const [inlineEditingIds, setInlineEditingIds] = useState<ReadonlySet<string>>(() => new Set());
   const [panelEditingId, setPanelEditingId] = useState<string | null>(null);
   const [undoItems, setUndoItems] = useState<Undo[]>([]);
+  const [addingChild, setAddingChild] = useState(false);
+  const [revealNodeId, setRevealNodeId] = useState<string | null>(null);
+  const [manualAddRequest, setManualAddRequest] = useState(0);
   const busy = useRef(false);
   const nextUndoId = useRef(0);
 
-  const loading = pending !== null;
+  const loading = pending !== null || addingChild;
   const models = catalog?.models ?? [];
   const newModel = resolveRememberedModel(catalog, rememberedModel);
   const sessionModel = typeof session?.config?.model === "string" && session.config.model
@@ -122,6 +126,7 @@ export default function BramingPage() {
       setPanelEditingId(null);
     }
     writePreference(SESSION_KEY, sessionId);
+    return data;
   }, []);
 
   const runOperation = useCallback(async (message: string, operation: () => Promise<void>, model?: string) => {
@@ -155,7 +160,7 @@ export default function BramingPage() {
     setRememberedModel(readPreference(MODEL_KEY));
     void loadModels();
     const sessionId = readPreference(SESSION_KEY);
-    if (sessionId) void runOperation("세션을 불러오지 못했습니다", () => loadGraph(sessionId, false));
+    if (sessionId) void runOperation("세션을 불러오지 못했습니다", async () => { await loadGraph(sessionId, false); });
     return unsubscribe;
   }, [loadGraph, loadModels, reportError, runOperation]);
 
@@ -232,6 +237,28 @@ export default function BramingPage() {
     if (!node || node.id === selectedNode?.id || panelEditingId) return;
     setSelectedNode({ id: node.id, ...node.data });
   }, [nodes, selectedNode?.id, panelEditingId]);
+
+  const handleManualAdd = useCallback(async (parentId: string, nodeType: "perspective" | "idea" | "expansion" | "counter", label: string, content: string) => {
+    if (!session || busy.current) return false;
+    busy.current = true;
+    setAddingChild(true);
+    setError(null);
+    try {
+      const { node } = await createManualNode(session.id, { parent_id: parentId, node_type: nodeType, label, content });
+      try {
+        const refreshed = await loadGraph(session.id, true);
+        const created = refreshed.nodes.find((entry) => entry.id === node.id);
+        if (created) setSelectedNode({ id: created.id, ...created.data });
+        setRevealNodeId(node.id);
+      } catch (cause) { reportError("세션을 불러오지 못했습니다", cause); }
+      return true;
+    } finally { busy.current = false; setAddingChild(false); }
+  }, [session, loadGraph, reportError]);
+
+  const handleCanvasManualAdd = useCallback((nodeId: string) => {
+    handleNodeClick(nodeId);
+    setManualAddRequest((value) => value + 1);
+  }, [handleNodeClick]);
 
   const handleInlineEditingChange = useCallback((nodeId: string, editing: boolean) => {
     setInlineEditingIds((previous) => {
@@ -477,6 +504,8 @@ export default function BramingPage() {
                 onUpdateContent={handleUpdateContent}
                 onDelete={handleDelete}
                 loading={loading}
+                onAddChild={handleCanvasManualAdd}
+                revealNodeId={revealNodeId}
               />
               <NodeDetailPanel
                 key={selectedNode?.id}
@@ -493,6 +522,9 @@ export default function BramingPage() {
                 onRegenerate={handleRegenerate}
                 onDelete={handleDelete}
                 onUpdateContent={handleUpdateContent}
+                onAddChild={handleManualAdd}
+                addingChild={addingChild || loading}
+                manualAddRequest={manualAddRequest}
               />
             </>
           )}

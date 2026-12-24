@@ -73,7 +73,7 @@ export interface GraphData {
       agentRole: string | null;
       cost: number;
       createdAt: string;
-      metadata?: { model?: string; history?: unknown[] };
+      metadata?: { model?: string; history?: unknown[]; generated_from?: string };
     };
   }>;
   edges: Array<{
@@ -109,11 +109,13 @@ export function getRegenerationCount(nodeId: string, nodeType: string, nodes: Gr
     : ["idea", "counter", "expansion"].includes(nodeType) ? "expansion" : null;
   if (!childType) return 0;
   const matchingIds = new Set(nodes.filter((node) => node.data.nodeType === childType).map((node) => node.id));
+  const manualIds = new Set(nodes.filter((node) => node.data.metadata?.generated_from === "manual").map((node) => node.id));
   const replaced = new Set<string>();
   for (const edge of edges) {
     if (edge.source !== nodeId || edge.target === nodeId || !matchingIds.has(edge.target)) continue;
-    replaced.add(edge.target);
-    for (const id of getDescendantIds(edge.target, edges)) if (id !== nodeId) replaced.add(id);
+    const branch = [edge.target, ...getDescendantIds(edge.target, edges)];
+    if (branch.some((id) => manualIds.has(id))) continue;
+    for (const id of branch) if (id !== nodeId) replaced.add(id);
   }
   return replaced.size;
 }
@@ -182,6 +184,13 @@ export async function updateNodeContent(
     method: "PUT",
     body: JSON.stringify(data),
   });
+}
+
+export async function createManualNode(
+  sessionId: string,
+  data: { parent_id: string; node_type: "perspective" | "idea" | "expansion" | "counter"; label: string; content: string },
+): Promise<{ node: BramingNodeData }> {
+  return req(`/sessions/${sessionId}/nodes`, { method: "POST", body: JSON.stringify(data) });
 }
 
 export async function deleteNode(sessionId: string, nodeId: string): Promise<{ deleted_ids: string[]; batch: RestoreBatch }> {
