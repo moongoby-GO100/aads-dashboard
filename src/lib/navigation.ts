@@ -91,6 +91,7 @@ export const APP_NAV_ITEMS: AppNavItem[] = [
   { href: "/admin/governance", label: "Governance", icon: "🏛️", adminOnly: true, group: "관리자" },
   { href: "/admin/model-routing", label: "모델 라우팅", icon: "🧭", adminOnly: true, group: "관리자" },
   { href: "/admin/model-parity", label: "모델 패리티", icon: "⚖️", adminOnly: true, group: "관리자" },
+  { href: "/admin/usage-costs", label: "사용요금 현황", icon: "💵", adminOnly: true, group: "관리자" },
   { href: "/education/index.html", label: "교육자료 포털", icon: "📘", adminOnly: true, external: true, group: "문서·기록" },
   { href: "/exports/llm-models-current.html", label: "LLM 모델 현황 2026", icon: "🤖", adminOnly: true, external: true, group: "문서·기록" },
   { href: "/admin/deploy", label: "배포 현황", icon: "🚀", adminOnly: true, group: "관리자" },

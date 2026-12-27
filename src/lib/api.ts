@@ -367,6 +367,25 @@ export interface ChatWorkspaceRoleOption {
   instruction_template?: string | null;
 }
 export interface ChatWorkspaceRolesResponse { roles: ChatWorkspaceRoleOption[]; total: number; }
+export interface UsageCostItem {
+  surface: string;
+  model: string;
+  cost_source: string;
+  samples: number;
+  measured_calls: number;
+  input_tokens: number;
+  output_tokens: number;
+  total_cost_usd: number | null;
+  billed_usd: number | null;
+  provider?: string | null;
+}
+
+export interface UsageCostsResponse {
+  days: number;
+  generated_at: string;
+  items: UsageCostItem[];
+}
+
 export interface AdminDeployStatusResponse {
   servers: Array<{
     id: string;
@@ -1424,6 +1443,8 @@ export const api = {
   getModelParityIntentMap: () => request<any>("/admin/model-parity/intent-map"),
   getDeployStatus: () => request<any>("/admin/deploy/status"),
   getAdminDeployStatus: () => request<AdminDeployStatusResponse>("/admin/deploy/status"),
+  getUsageCosts: (days: 1 | 7 | 30 | 90, signal: AbortSignal) =>
+    request<UsageCostsResponse>(`/ops/llm-cost/per-success?days=${days}`, { signal, cache: "no-store" }),
   getEmergencyStatus: () => request<any>("/admin/emergency"),
   postEmergencyAction: (action: string, reason: string) =>
     request<any>("/admin/emergency", { method: "POST", body: JSON.stringify({ action, reason }) }),
