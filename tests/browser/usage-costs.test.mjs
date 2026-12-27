@@ -85,7 +85,7 @@ test("사용요금 현황 권한과 반응형 화면 및 재조회 동작", { ti
       assert.equal(await page.getByText("runner-model").count(), 0);
       status = 500;
       await click("새로고침");
-      await page.getByRole("alert").waitFor();
+      await page.locator("main").getByRole("alert").waitFor();
       status = 200;
       await click("다시 시도");
       await page.getByText("$0.00", { exact: true }).first().waitFor();
