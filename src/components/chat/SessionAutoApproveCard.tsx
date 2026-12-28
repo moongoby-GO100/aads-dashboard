@@ -42,6 +42,7 @@ type Policy = {
   allowed_categories?: string[];
   allow_all?: boolean;
   supports_allow_any?: boolean;
+  supports_unlimited_extended?: boolean;
   allow_any?: boolean;
   always_manual_categories?: { key: string; label: string }[];
   allowed_always_manual?: string[];
@@ -162,9 +163,10 @@ export default function SessionAutoApproveCard({ sessionId, onOpenHistory, openS
   const supportsSelection = Array.isArray(selectable) && Array.isArray(policy?.allowed_categories) && typeof policy?.allow_all === "boolean";
   const supportsAllowAny = policy?.supports_allow_any === true;
   const manualCategories = policy?.always_manual_categories ?? MANUAL_CATEGORIES;
-  const needsLimits = supportsAllowAny && (draft.allowAny || draft.allowedManual.length > 0) && (draft.hours === null || draft.maxCount === null);
+  const supportsUnlimitedExtended = supportsAllowAny && policy?.supports_unlimited_extended === true;
+  const needsLimits = supportsAllowAny && !supportsUnlimitedExtended && (draft.allowAny || draft.allowedManual.length > 0) && (draft.hours === null || draft.maxCount === null);
   const categories = supportsSelection ? selectable.map(category => category.key) : [];
-  const allSelected = categories.length === 7 && categories.every(key => draft.allowed.includes(key));
+  const allSelected = categories.length > 0 && categories.every(key => draft.allowed.includes(key));
   const selectedCount = categories.filter(key => draft.allowed.includes(key)).length;
   const highLabels = DEFAULT_EXCLUSIONS.filter(([key]) => draft.allowed.includes(key)).map(([, label]) => label);
   function categoryLabel(key: string) {
@@ -172,7 +174,26 @@ export default function SessionAutoApproveCard({ sessionId, onOpenHistory, openS
     if (high) return high[1];
     if (key === "doc_draft") return "문서 초안 등록";
     if (key === "runner_push_only") return "push까지만 하는 러너 제출";
-    return key;
+    return selectable?.find(category => category.key === key)?.label ?? key;
+  }
+  function unlimitedConfirmation() {
+    const highRisk = [
+      ...categories.filter(key => draft.allowed.includes(key)
+        && (DEFAULT_EXCLUSIONS.some(([high]) => high === key) || selectable?.find(category => category.key === key)?.risk === "high"))
+        .map(categoryLabel),
+      ...(draft.allowAny ? ["분류되지 않은 작업까지 전부 자동승인"] : []),
+      ...manualCategories.filter(({ key }) => draft.allowedManual.includes(key)).map(({ label }) => label),
+    ];
+    return [
+      "무제한 자동승인 설정을 저장할까요?",
+      `적용 범위: 이 세션만 (${sessionId})`,
+      `시간: ${draft.hours === null ? "무기한" : `${draft.hours}시간`} · 건수: ${draft.maxCount === null ? "무제한" : `${draft.maxCount}건`}`,
+      `선택한 고위험 항목: ${highRisk.join(", ") || "없음"}`,
+      draft.hours !== null ? "만료 시간까지 횟수 제한 없이 자동승인합니다"
+        : draft.maxCount !== null ? "직접 끌 때까지 자동승인이 유지됩니다. 건수를 모두 사용하면 종료됩니다."
+          : "직접 끌 때까지 자동승인이 유지됩니다.",
+      "「즉시 해제」로 언제든 바로 끌 수 있습니다.",
+    ].join("\n");
   }
   useEffect(() => {
     if (!open || !enabled || policy?.unlimited_time === true) return;
@@ -186,8 +207,7 @@ export default function SessionAutoApproveCard({ sessionId, onOpenHistory, openS
     if (method === "PUT" && supportsSelection && highLabels.length > 0 && !window.confirm(
       `다음 항목의 자동승인을 허용할까요?\n${highLabels.join(", ")}\n${supportsAllowAny ? "허용한 항목은 위험도가 높아도 자동승인됩니다." : APPROVAL_NOTICE}`,
     )) return;
-    if (method === "PUT" && draft.hours === null && !window.confirm("직접 끌 때까지 자동승인이 유지됩니다.")) return;
-    if (method === "PUT" && draft.maxCount === null && !window.confirm("만료 시간까지 횟수 제한 없이 자동승인합니다")) return;
+    if (method === "PUT" && (draft.hours === null || draft.maxCount === null) && !window.confirm(unlimitedConfirmation())) return;
 
     const requestEpoch = ++epoch.current;
     const controller = new AbortController();
@@ -294,7 +314,7 @@ export default function SessionAutoApproveCard({ sessionId, onOpenHistory, openS
           <strong>{enabled ? "켜짐" : "꺼짐"}</strong>
           <div style={row}>
             <span>남은 시간 {policy.unlimited_time === true && enabled ? "무기한" : formatRemaining(enabled ? seconds : 0)}</span>
-            <span>남은 횟수 {policy.unlimited === true ? "무제한" : `${policy.remaining_count}/${policy.max_count ?? "—"}`}</span>
+            <span>남은 횟수 {policy.unlimited === true ? (enabled ? "무제한" : "—") : `${policy.remaining_count}/${policy.max_count ?? "—"}`}</span>
             {enabled && policy.unlimited_time === true && policy.unlimited === true
               ? <span>무기한 · 무제한 — 직접 끌 때까지 유지</span>
               : <span>만료 시각 <time dateTime={policy.expires_at ?? undefined}>{formatKst(policy.expires_at)}</time></span>}

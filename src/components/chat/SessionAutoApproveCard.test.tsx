@@ -219,6 +219,175 @@ describe("세션 자동승인 설정 카드", () => {
     await flush();
   });
 
+  const extraCategories = [
+    { key: "goal_work_registration", label: "목표 업무 등록", risk: "medium" },
+    { key: "goal_state_verified", label: "목표 상태 변경(자동 검증)", risk: "high" },
+  ];
+  const nineKeys = [...selectableKeys, ...extraCategories.map(category => category.key)];
+  const extended = {
+    ...selectableOff, ...supported, supports_unlimited_extended: true,
+    selectable_categories: [...selectableOff.selectable_categories, ...extraCategories],
+  };
+  const unlimitedCases: [string, number | null, number | null][] = [
+    ["시간만", null, 20], ["건수만", 1, null], ["시간·건수 동시", null, null],
+  ];
+  function choose(card: ReturnType<typeof mount>, name: "시간" | "건수", value: string) {
+    const label = card.render().find(item => item.type === "label" && content(item.props.children).startsWith(name))!;
+    elements(label).find(item => item.type === "select")!.props.onChange?.({ target: { value } });
+  }
+  function selected(card: ReturnType<typeof mount>, name: "시간" | "건수") {
+    const label = card.render().find(item => item.type === "label" && content(item.props.children).startsWith(name))!;
+    return elements(label).find(item => item.type === "select")!.props.value;
+  }
+  function selectEverything(card: ReturnType<typeof mount>) {
+    checkbox(card, "모든 항목 허용").props.onChange?.({ target: { checked: true } });
+    checkbox(card, "분류되지 않은 작업까지 전부 자동승인").props.onChange?.({ target: { checked: true } });
+    for (const item of manual) checkbox(card, item.label).props.onChange?.({ target: { checked: true } });
+  }
+  function saved(hours: number | null, maxCount: number | null) {
+    return {
+      ...extended, enabled: true, hours, max_count: maxCount,
+      unlimited_time: hours === null, unlimited: maxCount === null,
+      remaining_seconds: hours === null ? null : hours * 3600,
+      remaining_count: maxCount,
+      created_at: "2026-12-04T03:30:00Z",
+      expires_at: hours === null ? null : new Date(Date.parse("2026-12-04T03:30:00Z") + hours * 3_600_000).toISOString(),
+      excluded_categories: [], allowed_categories: nineKeys, allow_all: true,
+      allow_any: true, allowed_always_manual: manual.map(item => item.key),
+    };
+  }
+
+  it.each(unlimitedCases)("지원 서버는 전체·전부·수동 5종에서 %s 무제한을 저장하고 복원한다", async (_name, hours, maxCount) => {
+    const after = saved(hours, maxCount);
+    request.mockResolvedValueOnce(extended).mockResolvedValueOnce(undefined).mockResolvedValue(after);
+    confirm.mockReturnValue(true);
+    const card = mount(); card.click("자동승인"); await flush();
+    selectEverything(card);
+    choose(card, "시간", hours === null ? "unlimited" : String(hours));
+    choose(card, "건수", maxCount === null ? "unlimited" : String(maxCount));
+    expect(card.button("켜기").props.disabled).toBe(false);
+    expect(card.text()).not.toContain("시간·건수 상한이 있어야");
+    confirm.mockClear();
+    card.click("켜기");
+    const message = confirm.mock.lastCall![0] as string;
+    for (const text of [
+      "이 세션만 (session-1)", `시간: ${hours === null ? "무기한" : `${hours}시간`}`,
+      `건수: ${maxCount === null ? "무제한" : `${maxCount}건`}`, "실서버 배포", "목표 상태 변경(자동 검증)",
+      "분류되지 않은 작업까지 전부 자동승인", ...manual.map(item => item.label), "「즉시 해제」",
+    ]) expect(message).toContain(text);
+    expect(message).not.toContain("목표 업무 등록");
+    expect(JSON.parse(request.mock.calls[1][1]!.body as string)).toEqual({
+      enabled: true, hours, max_count: maxCount, excluded_categories: [],
+      allow_any: true, allowed_always_manual: manual.map(item => item.key),
+      allowed_opt_in: nineKeys, allow_all: true,
+    });
+    await flush();
+
+    card.click("자동승인"); await flush();
+    expect(selected(card, "시간")).toBe(hours ?? "unlimited");
+    expect(selected(card, "건수")).toBe(maxCount ?? "unlimited");
+    expect(checkbox(card, "모든 항목 허용").props.checked).toBe(true);
+    expect(checkbox(card, "분류되지 않은 작업까지 전부 자동승인").props.checked).toBe(true);
+    for (const item of manual) expect(checkbox(card, item.label).props.checked).toBe(true);
+    expect(card.text()).toContain(hours === null ? "남은 시간 무기한" : "남은 시간 01:00");
+    expect(card.text()).toContain(maxCount === null ? "남은 횟수 무제한" : "남은 횟수 20/20");
+    expect(card.text()).toContain("항상 수동 5개 허용");
+
+    card.click("갱신");
+    expect(JSON.parse(request.mock.lastCall![1]!.body as string)).toMatchObject({ hours, max_count: maxCount });
+    await flush();
+  });
+
+  it.each(unlimitedCases)("%s 무제한 확인을 취소하면 PUT을 보내지 않는다", async (_name, hours, maxCount) => {
+    request.mockResolvedValue({ ...extended, allowed_always_manual: ["credentials"] });
+    confirm.mockReturnValue(false);
+    const card = mount(); card.click("자동승인"); await flush();
+    choose(card, "시간", hours === null ? "unlimited" : String(hours));
+    choose(card, "건수", maxCount === null ? "unlimited" : String(maxCount));
+    card.click("켜기");
+    expect(confirm).toHaveBeenCalledOnce();
+    expect(confirm).toHaveBeenCalledWith(expect.stringContaining("선택한 고위험 항목: 비밀번호·자격증명"));
+    expect(request).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([undefined, false, "true"])("무제한 확장 지원값이 %s이면 기존 제한을 유지한다", async flag => {
+    request.mockResolvedValue({ ...extended, supports_unlimited_extended: flag, allow_any: true });
+    const card = mount(); card.click("자동승인"); await flush();
+    choose(card, "시간", "unlimited");
+    choose(card, "건수", "unlimited");
+    expect(card.button("켜기").props.disabled).toBe(true);
+    expect(card.text()).toContain("전부 자동승인과 항상 수동 항목은 시간·건수 상한이 있어야 켤 수 있습니다");
+    card.click("켜기");
+    expect(request).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([7, 9])("서버 목록 %i개 기준으로 전체·부분 선택을 표시하고 수동 선택과 분리한다", async count => {
+    const keys = nineKeys.slice(0, count);
+    const list = extended.selectable_categories.slice(0, count);
+    request.mockResolvedValue({ ...extended, selectable_categories: list, allowed_categories: keys, allow_all: true });
+    confirm.mockReturnValue(true);
+    const card = mount(); card.click("자동승인"); await flush();
+    const all = () => checkbox(card, "모든 항목 허용");
+    const mixed = () => { const input = { indeterminate: false }; all().props.ref?.(input); return input.indeterminate; };
+    expect(all().props.checked).toBe(true);
+    expect(mixed()).toBe(false);
+    expect(checkbox(card, "분류되지 않은 작업까지 전부 자동승인").props.checked).toBe(false);
+    for (const item of manual) expect(checkbox(card, item.label).props.checked).toBe(false);
+    checkbox(card, "문서 초안 등록").props.onChange?.({ target: { checked: false } });
+    expect(all().props.checked).toBe(false);
+    expect(mixed()).toBe(true);
+    checkbox(card, "최고위험 작업").props.onChange?.({ target: { checked: true } });
+    all().props.onChange?.({ target: { checked: false } });
+    expect(mixed()).toBe(false);
+    expect(checkbox(card, "최고위험 작업").props.checked).toBe(true);
+    all().props.onChange?.({ target: { checked: true } });
+    expect(all().props.checked).toBe(true);
+    expect(checkbox(card, "분류되지 않은 작업까지 전부 자동승인").props.checked).toBe(false);
+    expect(checkbox(card, "삭제·force push").props.checked).toBe(false);
+  });
+
+  it("빈 서버 목록은 전체 선택으로 보지 않는다", async () => {
+    request.mockResolvedValue({ ...extended, selectable_categories: [] });
+    const card = mount(); card.click("자동승인"); await flush();
+    expect(checkbox(card, "모든 항목 허용").props.checked).toBe(false);
+  });
+
+  it("무제한 설정을 해제하면 꺼짐으로 표시하고 무제한 잔여량을 남기지 않는다", async () => {
+    const active = saved(null, null);
+    request.mockResolvedValueOnce(active).mockResolvedValueOnce(undefined)
+      .mockResolvedValueOnce({ ...active, enabled: false });
+    confirm.mockReturnValue(true);
+    const card = mount(); card.click("자동승인"); await flush();
+    card.click("즉시 해제"); await flush();
+    expect(request).toHaveBeenNthCalledWith(2, policyPath, expect.objectContaining({ method: "DELETE" }));
+    expect(card.text()).toContain("꺼짐");
+    expect(card.text()).toContain("남은 시간 00:00");
+    expect(card.text()).toContain("남은 횟수 —");
+    expect(card.text()).not.toContain("남은 횟수 무제한");
+    expect(card.button("즉시 해제").props.disabled).toBe(true);
+  });
+
+  it.each([
+    [403, "대표님 계정으로 로그인해야 켤 수 있습니다"],
+    [500, "자동승인 설정을 저장하지 못했습니다."],
+  ])("무제한 저장이 %i로 실패하면 켜짐으로 표시하지 않는다", async (status, notice) => {
+    request.mockResolvedValueOnce(extended).mockRejectedValueOnce(new ChatApiError(status, "failed"));
+    confirm.mockReturnValue(true);
+    const card = mount(); card.click("자동승인"); await flush();
+    selectEverything(card);
+    choose(card, "시간", "unlimited");
+    choose(card, "건수", "unlimited");
+    card.click("켜기"); await flush();
+    expect(card.text()).toContain(notice);
+    expect(card.text()).toContain("꺼짐");
+    expect(request).toHaveBeenCalledTimes(2);
+    if (status === 500) {
+      confirm.mockReturnValue(false);
+      card.click("다시 시도");
+      expect(request).toHaveBeenCalledTimes(2);
+    }
+  });
+
   it("서버에서 받은 선택 상태와 상태 줄을 복원한다", async () => {
     request.mockResolvedValue({ ...on, ...supported, enabled: true, remaining_seconds: 100, allow_any: true, allowed_always_manual: ["credentials"] });
     const card = mount(); card.click("자동승인"); await flush();
@@ -273,7 +442,7 @@ describe("세션 자동승인 설정 카드", () => {
     elements(label).find(item => item.type === "select")!.props.onChange?.({ target: { value: "unlimited" } });
     card.click("켜기");
     expect(confirm).toHaveBeenCalledOnce();
-    expect(confirm).toHaveBeenCalledWith("직접 끌 때까지 자동승인이 유지됩니다.");
+    expect(confirm).toHaveBeenCalledWith(expect.stringContaining("직접 끌 때까지 자동승인이 유지됩니다."));
     expect(JSON.parse(request.mock.calls[1][1]!.body as string).hours).toBeNull();
     await flush();
   });
@@ -326,7 +495,7 @@ describe("세션 자동승인 설정 카드", () => {
     elements(label).find(item => item.type === "select")!.props.onChange?.({ target: { value: "unlimited" } });
     card.click("켜기");
     expect(confirm).toHaveBeenCalledOnce();
-    expect(confirm).toHaveBeenCalledWith("만료 시간까지 횟수 제한 없이 자동승인합니다");
+    expect(confirm).toHaveBeenCalledWith(expect.stringContaining("만료 시간까지 횟수 제한 없이 자동승인합니다"));
     expect(JSON.parse(request.mock.calls[1][1]!.body as string).max_count).toBeNull();
     await flush();
   });
@@ -361,7 +530,7 @@ describe("세션 자동승인 설정 카드", () => {
     const label = card.render().find(item => item.type === "label" && content(item.props.children).startsWith("건수"))!;
     elements(label).find(item => item.type === "select")!.props.onChange?.({ target: { value: "unlimited" } });
     card.click("켜기");
-    expect(confirm).toHaveBeenCalledWith("만료 시간까지 횟수 제한 없이 자동승인합니다");
+    expect(confirm).toHaveBeenCalledWith(expect.stringContaining("만료 시간까지 횟수 제한 없이 자동승인합니다"));
     expect(request).toHaveBeenCalledTimes(1);
   });
 
