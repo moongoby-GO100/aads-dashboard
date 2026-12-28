@@ -3,6 +3,7 @@
 import { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { api } from "@/lib/api";
+import ServerSecrets from "./ServerSecrets";
 
 type CredentialMetadata = {
   source?: string;
@@ -237,7 +238,7 @@ export default function AgentVaultPage() {
   const [authType, setAuthType] = useState("password");
   const [policy, setPolicy] = useState("ask");
   const [tags, setTags] = useState("admin,agent");
-  const [activeTab, setActiveTab] = useState<"accounts" | "new" | "import" | "logs">("accounts");
+  const [activeTab, setActiveTab] = useState<"accounts" | "new" | "import" | "logs" | "secrets">("accounts");
   const [importRows, setImportRows] = useState<ImportRow[]>([]);
   const [importFileName, setImportFileName] = useState("");
   const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -559,11 +560,12 @@ export default function AgentVaultPage() {
               ["new", "새 계정 등록"],
               ["import", "Google CSV 가져오기"],
               ["logs", "접근 로그"],
+              ["secrets", "서버 비밀값"],
             ].map(([id, labelText]) => (
               <button
                 key={id}
-                onClick={() => setActiveTab(id as "accounts" | "new" | "import" | "logs")}
-                className="rounded px-3 py-2 text-sm font-medium"
+                onClick={() => setActiveTab(id as "accounts" | "new" | "import" | "logs" | "secrets")}
+                className={`rounded px-3 py-2 text-sm font-medium${id === "secrets" ? " min-h-11" : ""}`}
                 style={activeTab === id ? { background: "var(--accent)", color: "#fff" } : { background: "var(--bg-hover)", color: "var(--text-secondary)" }}
               >
                 {labelText}
@@ -596,6 +598,8 @@ export default function AgentVaultPage() {
             )}
           </div>
         </div>
+
+        {activeTab === "secrets" && <ServerSecrets />}
 
         {activeTab === "accounts" && (
           <div className="grid gap-0 xl:grid-cols-[minmax(0,1fr)_360px]">

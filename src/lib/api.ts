@@ -776,6 +776,47 @@ async function vaultCredentialRequestCall<T>(path: string, init?: RequestInit): 
   }
 }
 
+export interface ServerSecret {
+  name: string;
+  display_name: string;
+  configured: boolean;
+  source: "env" | "vault" | "none";
+  created_at: string | null;
+}
+
+export type ServerSecretResult<T> =
+  | { ok: true; data: T }
+  | { ok: false; status: number; code: string; retryAfter?: string };
+
+async function serverSecretCall<T>(path: string, options?: RequestInit): Promise<ServerSecretResult<T>> {
+  let res: Response;
+  try {
+    res = await fetch(`${BASE_URL}${path}`, {
+      ...options, credentials: "include", cache: "no-store",
+      headers: { "Content-Type": "application/json", ...getAuthHeaders() },
+    });
+  } catch {
+    return { ok: false, status: 0, code: "network" };
+  }
+  if (res.status === 401) {
+    handle401Redirect();
+    return { ok: false, status: 401, code: "unauthorized" };
+  }
+  if (!res.ok) {
+    let code = "";
+    try {
+      const body = await res.json() as { detail?: { code?: unknown } };
+      if (typeof body.detail?.code === "string") code = body.detail.code;
+    } catch { /* Ignore malformed error bodies. */ }
+    return { ok: false, status: res.status, code, retryAfter: res.headers.get("Retry-After") || undefined };
+  }
+  try {
+    return { ok: true, data: await res.json() as T };
+  } catch {
+    return { ok: false, status: res.status, code: "invalid_response" };
+  }
+}
+
 // 업무 자동화 초안 — 서버가 문장(카드)을 만들어 주므로 오류 본문 대신 상태·코드만 돌려준다.
 // 기능 스위치가 꺼져 있으면 404(automation_drafts_disabled)다. 호출부가 '준비 중'으로 처리한다.
 async function automationCall<T>(
@@ -1553,6 +1594,11 @@ export const api = {
     request<unknown>(`/browser-tasks/permissions/${encodeURIComponent(requestId)}/approve`, { method: "POST", body: JSON.stringify({ reason }) }),
   rejectBrowserTaskPermission: (requestId: string, reason = "") =>
     request<unknown>(`/browser-tasks/permissions/${encodeURIComponent(requestId)}/reject`, { method: "POST", body: JSON.stringify({ reason }) }),
+  getServerSecrets: () => serverSecretCall<{ secrets: ServerSecret[] }>("/admin/server-secrets"),
+  generateServerSecret: (name: string, password: string) =>
+    serverSecretCall<{ secret: ServerSecret }>(`/admin/server-secrets/${encodeURIComponent(name)}/generate`, {
+      method: "POST", body: JSON.stringify({ password }),
+    }),
   getAgentVaultCredentials: (params?: { work_key?: string; origin?: string }) => {
     const q = new URLSearchParams();
     if (params?.work_key) q.set("work_key", params.work_key);
