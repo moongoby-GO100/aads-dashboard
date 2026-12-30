@@ -1,7 +1,9 @@
 import type { ReactElement, ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ChatApiError } from "@/app/chat/api";
-import SessionAutoApproveCard from "./SessionAutoApproveCard";
+import SessionAutoApproveCard, { SessionAutoApproveEditor, type Policy } from "./SessionAutoApproveCard";
+import SessionAutoApproveManager from "./SessionAutoApproveManager";
+import ApprovalDelegationSettings from "./ApprovalDelegationSettings";
 import AutoApproveExpiredCard from "./AutoApproveExpiredCard";
 import { registerAutoApprovalHistoryTests } from "./AutoApprovalHistoryView.test";
 
@@ -12,7 +14,13 @@ type HookScope = {
   effects?: (() => void)[];
 };
 const hooks = vi.hoisted(() => ({ current: null as HookScope | null }));
-const requests = vi.hoisted(() => ({ policy: vi.fn(), patrol: vi.fn(), history: vi.fn() }));
+const requests = vi.hoisted(() => ({
+  policy: vi.fn(),
+  patrol: vi.fn(),
+  history: vi.fn(),
+  policiesList: vi.fn(),
+  delegations: vi.fn(),
+}));
 
 function sameDependencies(previous: readonly unknown[], next: readonly unknown[]) {
   return previous.length === next.length && previous.every((value, index) => Object.is(value, next[index]));
@@ -36,13 +44,14 @@ vi.mock("react", async importOriginal => ({
         : update;
     }];
   },
-  useLayoutEffect: (effect: () => () => void) => {
+  useLayoutEffect: (effect: () => void | (() => void), dependencies?: readonly unknown[]) => {
     const scope = hooks.current!;
     const index = scope.position++;
-    if (!(index in scope.slots)) {
-      scope.slots[index] = true;
-      scope.cleanups.push(effect());
-    }
+    const previous = scope.slots[index] as { dependencies?: readonly unknown[]; cleanup?: () => void } | undefined;
+    if (previous && dependencies && previous.dependencies && sameDependencies(previous.dependencies, dependencies)) return;
+    previous?.cleanup?.();
+    const cleanup = effect() || undefined;
+    scope.slots[index] = { dependencies, cleanup };
   },
   useCallback: <T,>(callback: T, dependencies: readonly unknown[]) => {
     const scope = hooks.current!;
@@ -72,6 +81,8 @@ vi.mock("@/app/chat/api", async importOriginal => ({
   chatApi: (path: string, options?: RequestInit, apiOptions?: unknown) => {
     if (path.endsWith("/work-patrol")) return requests.patrol(path, options);
     if (path.includes("/auto-approvals?")) return requests.history(path, options);
+    if (path.startsWith("/chat/auto-approve-policies")) return requests.policiesList(path, options);
+    if (path.startsWith("/chat/auto-approve-delegations")) return requests.delegations(path, options);
     return apiOptions ? requests.policy(path, options, apiOptions) : requests.policy(path, options);
   },
 }));
@@ -121,7 +132,14 @@ function mountComponent(component: () => ReactNode, runEffects = false) {
       if (runEffects) render();
     },
     text() { return content(render()[0]); },
-    unmount() { scope.cleanups.forEach(cleanup => cleanup()); },
+    unmount() {
+      scope.cleanups.forEach(cleanup => cleanup());
+      for (const slot of scope.slots) {
+        if (slot && typeof slot === "object" && "cleanup" in slot && typeof (slot as { cleanup?: () => void }).cleanup === "function") {
+          (slot as { cleanup: () => void }).cleanup();
+        }
+      }
+    },
   };
 }
 
@@ -156,8 +174,10 @@ const flush = () => new Promise<void>(resolve => setImmediate(resolve));
 beforeEach(() => {
   request.mockReset().mockResolvedValue(off);
   patrolRequest.mockReset().mockResolvedValue({ enabled: true, global_enabled: true, last_patrol_at: null });
+  requests.policiesList.mockReset().mockResolvedValue({ items: [], next_after: null });
+  requests.delegations.mockReset().mockResolvedValue({ paused: false, version: "v1", items: [] });
   confirm.mockReset();
-  vi.stubGlobal("window", { confirm });
+  vi.stubGlobal("window", { confirm, setInterval: () => 0, clearInterval: () => {} });
 });
 
 afterEach(() => vi.unstubAllGlobals());
@@ -179,16 +199,123 @@ describe("세션 자동승인 설정 카드", () => {
     return elements(item).find(element => element.type === "input")!;
   }
 
+  it("GET policy_id가 있으면 PUT 본문에 expected_policy_id(문자열 또는 null)를 포함해 동시 변경을 검증한다", async () => {
+    const withNullPolicyId = { ...off, policy_id: null };
+    const withStringPolicyId = { ...on, policy_id: "pol-uuid-101" };
+    request
+      .mockResolvedValueOnce(withNullPolicyId)
+      .mockResolvedValueOnce(withNullPolicyId)
+      .mockResolvedValueOnce(withStringPolicyId)
+      .mockResolvedValueOnce(withStringPolicyId)
+      .mockResolvedValueOnce(withStringPolicyId)
+      .mockResolvedValueOnce(withStringPolicyId)
+      .mockResolvedValueOnce(withStringPolicyId);
+
+    const card = mount();
+    card.click("자동승인");
+    await flush();
+
+    // First PUT from unset (policy_id: null) -> expected_policy_id: null
+    card.click("켜기");
+    await flush();
+    const putCalls1 = request.mock.calls.filter(([, options]) => options?.method === "PUT");
+    expect(putCalls1).toHaveLength(1);
+    expect(JSON.parse(putCalls1[0][1]!.body as string)).toMatchObject({
+      enabled: true,
+      expected_policy_id: null,
+    });
+
+    // Second PUT from active (policy_id: "pol-uuid-101") -> expected_policy_id: "pol-uuid-101"
+    card.click("갱신");
+    await flush();
+    const putCalls2 = request.mock.calls.filter(([, options]) => options?.method === "PUT");
+    expect(putCalls2).toHaveLength(2);
+    expect(JSON.parse(putCalls2[1][1]!.body as string)).toMatchObject({
+      enabled: true,
+      expected_policy_id: "pol-uuid-101",
+    });
+  });
+
+  it("저장 직전 철회된 민감 권한 또는 변경된 policy_id가 감지되면 PUT을 보내지 않고 최신 설정으로 되돌린다", async () => {
+    const old = { ...supported, policy_id: "pol-2", enabled: true, allow_any: true, allowed_always_manual: ["credentials"] };
+    const latest = { ...old, policy_id: "pol-3", allow_any: false, allowed_always_manual: [] as string[] };
+    request.mockResolvedValueOnce(old).mockResolvedValueOnce(latest);
+    confirm.mockReturnValue(true);
+    const card = mount(); card.click("자동승인"); await flush();
+    card.click("켜기"); await flush();
+    expect(request.mock.calls.filter(([, options]) => options?.method === "PUT")).toHaveLength(0);
+    expect(card.text()).toContain("정책이 변경되어 최신 설정을 불러왔습니다");
+    expect(checkbox(card, "분류되지 않은 작업까지 전부 자동승인").props.checked).toBe(false);
+    expect(checkbox(card, "비밀번호·자격증명").props.checked).toBe(false);
+  });
+
+  it("저장 직전 조회 실패 시 PUT을 차단하고 다시 조회하기 전 편집을 막는다", async () => {
+    request.mockResolvedValueOnce(supported).mockRejectedValueOnce(new TypeError("offline"));
+    const card = mount(); card.click("자동승인"); await flush();
+    card.click("켜기"); await flush();
+    expect(request.mock.calls.filter(([, options]) => options?.method === "PUT")).toHaveLength(0);
+    expect(card.button("켜기").props.disabled).toBe(true);
+    expect(card.text()).toContain("자동승인 상태를 불러오지 못했습니다");
+  });
+
+  it("단건 저장 409 충돌은 초안을 폐기하고 GET으로 최신 설정을 조회한다", async () => {
+    const old = { ...supported, policy_id: "pol-old", allow_any: true, allowed_always_manual: ["credentials"] };
+    const revokedAfterConflict = { ...supported, policy_id: "pol-new", allow_any: false, allowed_always_manual: [] as string[] };
+    request
+      .mockResolvedValueOnce(old)
+      .mockResolvedValueOnce(old)
+      .mockRejectedValueOnce(new ChatApiError(409, "conflict"))
+      .mockResolvedValueOnce(revokedAfterConflict);
+    confirm.mockReturnValue(true);
+
+    const card = mount();
+    card.click("자동승인");
+    await flush();
+    expect(checkbox(card, "비밀번호·자격증명").props.checked).toBe(true);
+
+    card.click("켜기");
+    await flush();
+    expect(request.mock.calls.filter(([, options]) => options?.method === "PUT")).toHaveLength(1);
+    expect(card.button("켜기").props.disabled).toBe(false);
+    expect(card.text()).toContain("정책이 변경되었습니다(409)");
+    // Stale revoked draft wiped immediately
+    expect(checkbox(card, "비밀번호·자격증명").props.checked).toBe(false);
+
+    expect(request).toHaveBeenCalledTimes(4);
+    expect(request).toHaveBeenLastCalledWith(policyPath, expect.objectContaining({ cache: "no-store" }));
+  });
+
+  it("해제 충돌 후 조회가 실패하면 저장을 잠그고 다시 시도할 때 GET만 보낸다", async () => {
+    request.mockResolvedValueOnce(on)
+      .mockRejectedValueOnce(new ChatApiError(409, "conflict"))
+      .mockRejectedValueOnce(new TypeError("offline"))
+      .mockResolvedValueOnce(off);
+    confirm.mockReturnValue(true);
+    const card = mount();
+    card.click("자동승인");
+    await flush();
+    card.click("즉시 해제");
+    await flush();
+    expect(card.text()).toContain("정책이 변경되었습니다(409)");
+    expect(card.button("켜기").props.disabled).toBe(true);
+    expect(card.button("즉시 해제").props.disabled).toBe(true);
+    card.click("다시 시도");
+    await flush();
+    expect(request.mock.calls.map(([, options]) => options?.method ?? "GET")).toEqual(["GET", "DELETE", "GET", "GET"]);
+    expect(card.button("켜기").props.disabled).toBe(false);
+  });
+
   it("구 서버에서는 새 체크란을 비활성화하고 새 필드를 보내지 않는다", async () => {
     const card = mount(); card.click("자동승인"); await flush();
     for (const label of ["분류되지 않은 작업까지 전부 자동승인", ...manual.map(item => item.label)]) {
       expect(checkbox(card, label).props).toMatchObject({ checked: false, disabled: true });
     }
     expect(card.text()).toContain("서버 지원 예정 — 릴리스 후 켤 수 있습니다");
-    card.click("켜기");
-    const body = JSON.parse(request.mock.calls[1][1]!.body as string);
+    card.click("켜기"); await flush();
+    const body = JSON.parse(request.mock.calls.find(([, options]) => options?.method === "PUT")![1]!.body as string);
     expect(body).not.toHaveProperty("allow_any");
     expect(body).not.toHaveProperty("allowed_always_manual");
+    expect(body).not.toHaveProperty("expected_policy_id");
     await flush();
   });
 
@@ -200,8 +327,8 @@ describe("세션 자동승인 설정 카드", () => {
     expect(confirm).toHaveBeenCalledWith(expect.stringContaining("되돌릴 수 없는 작업이 확인 없이 실행될 수 있습니다"));
     checkbox(card, "최고위험 작업").props.onChange?.({ target: { checked: true } });
     expect(card.text()).toContain("주의 — 자동승인");
-    card.click("켜기");
-    expect(JSON.parse(request.mock.calls[1][1]!.body as string)).toMatchObject({ allow_any: false, allowed_always_manual: ["critical_risk"] });
+    card.click("켜기"); await flush();
+    expect(JSON.parse(request.mock.calls.find(([, options]) => options?.method === "PUT")![1]!.body as string)).toMatchObject({ allow_any: false, allowed_always_manual: ["critical_risk"] });
     await flush();
   });
 
@@ -214,8 +341,8 @@ describe("세션 자동승인 설정 카드", () => {
     expect(card.button("켜기").props.disabled).toBe(true);
     expect(card.text()).toContain("전부 자동승인과 항상 수동 항목은 시간·건수 상한이 있어야 켤 수 있습니다");
     elements(time).find(item => item.type === "select")!.props.onChange?.({ target: { value: "1" } });
-    card.click("켜기");
-    expect(JSON.parse(request.mock.calls[1][1]!.body as string)).toMatchObject({ allow_any: true, allowed_always_manual: [] });
+    card.click("켜기"); await flush();
+    expect(JSON.parse(request.mock.calls.find(([, options]) => options?.method === "PUT")![1]!.body as string)).toMatchObject({ allow_any: true, allowed_always_manual: [] });
     await flush();
   });
 
@@ -257,31 +384,17 @@ describe("세션 자동승인 설정 카드", () => {
     };
   }
 
-  it.each(unlimitedCases)("지원 서버는 전체·전부·수동 5종에서 %s 무제한을 저장하고 복원한다", async (_name, hours, maxCount) => {
-    const after = saved(hours, maxCount);
-    request.mockResolvedValueOnce(extended).mockResolvedValueOnce(undefined).mockResolvedValue(after);
+  it.each(unlimitedCases)("민감 정책은 %s 무제한 저장을 차단하고 기존 정책은 복원한다", async (_name, hours, maxCount) => {
+    request.mockResolvedValueOnce(extended).mockResolvedValueOnce(saved(hours, maxCount));
     confirm.mockReturnValue(true);
     const card = mount(); card.click("자동승인"); await flush();
     selectEverything(card);
     choose(card, "시간", hours === null ? "unlimited" : String(hours));
     choose(card, "건수", maxCount === null ? "unlimited" : String(maxCount));
-    expect(card.button("켜기").props.disabled).toBe(false);
-    expect(card.text()).not.toContain("시간·건수 상한이 있어야");
-    confirm.mockClear();
+    expect(card.button("켜기").props.disabled).toBe(true);
+    expect(card.text()).toContain("시간·건수 상한이 있어야");
     card.click("켜기");
-    const message = confirm.mock.lastCall![0] as string;
-    for (const text of [
-      "이 세션만 (session-1)", `시간: ${hours === null ? "무기한" : `${hours}시간`}`,
-      `건수: ${maxCount === null ? "무제한" : `${maxCount}건`}`, "실서버 배포", "목표 상태 변경(자동 검증)",
-      "분류되지 않은 작업까지 전부 자동승인", ...manual.map(item => item.label), "「즉시 해제」",
-    ]) expect(message).toContain(text);
-    expect(message).not.toContain("목표 업무 등록");
-    expect(JSON.parse(request.mock.calls[1][1]!.body as string)).toEqual({
-      enabled: true, hours, max_count: maxCount, excluded_categories: [],
-      allow_any: true, allowed_always_manual: manual.map(item => item.key),
-      allowed_opt_in: nineKeys, allow_all: true,
-    });
-    await flush();
+    expect(request).toHaveBeenCalledTimes(1);
 
     card.click("자동승인"); await flush();
     expect(selected(card, "시간")).toBe(hours ?? "unlimited");
@@ -292,22 +405,61 @@ describe("세션 자동승인 설정 카드", () => {
     expect(card.text()).toContain(hours === null ? "남은 시간 무기한" : "남은 시간 01:00");
     expect(card.text()).toContain(maxCount === null ? "남은 횟수 무제한" : "남은 횟수 20/20");
     expect(card.text()).toContain("항상 수동 5개 허용");
-
+    expect(card.button("갱신").props.disabled).toBe(true);
+    expect(card.button("즉시 해제").props.disabled).toBe(false);
     card.click("갱신");
-    expect(JSON.parse(request.mock.lastCall![1]!.body as string)).toMatchObject({ hours, max_count: maxCount });
-    await flush();
+    expect(request).toHaveBeenCalledTimes(2);
   });
 
-  it.each(unlimitedCases)("%s 무제한 확인을 취소하면 PUT을 보내지 않는다", async (_name, hours, maxCount) => {
-    request.mockResolvedValue({ ...extended, allowed_always_manual: ["credentials"] });
-    confirm.mockReturnValue(false);
+  it.each([
+    { allowed_categories: ["goal_state_verified"] },
+    { allowed_categories: ["new_high"], selectable_categories: [{ key: "new_high", label: "신규 항목", risk: "high" }] },
+    { allow_any: true },
+    { allowed_always_manual: ["credentials"] },
+  ])("민감 항목 단독 선택도 시간과 횟수를 모두 요구한다 %j", async fields => {
+    request.mockResolvedValue({ ...extended, ...fields });
+    const card = mount(); card.click("자동승인"); await flush();
+    choose(card, "시간", "unlimited");
+    expect(card.button("켜기").props.disabled).toBe(true);
+    choose(card, "시간", "1");
+    choose(card, "건수", "unlimited");
+    expect(card.button("켜기").props.disabled).toBe(true);
+    choose(card, "건수", "20");
+    expect(card.button("켜기").props.disabled).toBe(false);
+  });
+
+  it("고위험 항목과 수동 예외는 유한 시간과 횟수로 저장하고 다시 읽는다", async () => {
+    request.mockResolvedValueOnce(extended).mockResolvedValueOnce(extended)
+      .mockResolvedValueOnce(undefined).mockResolvedValueOnce(saved(1, 20));
+    confirm.mockReturnValue(true);
+    const card = mount();
+    card.click("자동승인");
+    await flush();
+    selectEverything(card);
+    card.click("켜기");
+    await flush();
+    expect(confirm).toHaveBeenCalledWith(expect.stringContaining("목표 상태 변경(자동 검증)"));
+    expect(JSON.parse(request.mock.calls[2][1]!.body as string)).toMatchObject({
+      hours: 1, max_count: 20, allowed_opt_in: nineKeys, allow_any: true,
+      allowed_always_manual: manual.map(item => item.key),
+    });
+    expect(card.text()).toContain("항상 수동 5개 허용");
+    expect(card.button("갱신").props.disabled).toBe(false);
+  });
+
+  it.each(unlimitedCases)("일반 정책은 %s 무제한 저장과 확인 취소를 지원한다", async (_name, hours, maxCount) => {
+    request.mockResolvedValue({ ...extended, allowed_categories: ["goal_work_registration"] });
     const card = mount(); card.click("자동승인"); await flush();
     choose(card, "시간", hours === null ? "unlimited" : String(hours));
     choose(card, "건수", maxCount === null ? "unlimited" : String(maxCount));
+    confirm.mockReturnValueOnce(false);
     card.click("켜기");
-    expect(confirm).toHaveBeenCalledOnce();
-    expect(confirm).toHaveBeenCalledWith(expect.stringContaining("선택한 고위험 항목: 비밀번호·자격증명"));
     expect(request).toHaveBeenCalledTimes(1);
+    confirm.mockReturnValue(true);
+    card.click("켜기"); await flush();
+    expect(JSON.parse(request.mock.calls[2][1]!.body as string)).toMatchObject({
+      hours, max_count: maxCount, allowed_opt_in: ["goal_work_registration"],
+    });
   });
 
   it.each([undefined, false, "true"])("무제한 확장 지원값이 %s이면 기존 제한을 유지한다", async flag => {
@@ -371,20 +523,19 @@ describe("세션 자동승인 설정 카드", () => {
     [403, "대표님 계정으로 로그인해야 켤 수 있습니다"],
     [500, "자동승인 설정을 저장하지 못했습니다."],
   ])("무제한 저장이 %i로 실패하면 켜짐으로 표시하지 않는다", async (status, notice) => {
-    request.mockResolvedValueOnce(extended).mockRejectedValueOnce(new ChatApiError(status, "failed"));
+    request.mockResolvedValueOnce(extended).mockResolvedValueOnce(extended).mockRejectedValueOnce(new ChatApiError(status, "failed"));
     confirm.mockReturnValue(true);
     const card = mount(); card.click("자동승인"); await flush();
-    selectEverything(card);
     choose(card, "시간", "unlimited");
     choose(card, "건수", "unlimited");
     card.click("켜기"); await flush();
     expect(card.text()).toContain(notice);
     expect(card.text()).toContain("꺼짐");
-    expect(request).toHaveBeenCalledTimes(2);
+    expect(request).toHaveBeenCalledTimes(3);
     if (status === 500) {
       confirm.mockReturnValue(false);
       card.click("다시 시도");
-      expect(request).toHaveBeenCalledTimes(2);
+      expect(request).toHaveBeenCalledTimes(3);
     }
   });
 
@@ -398,7 +549,7 @@ describe("세션 자동승인 설정 카드", () => {
   });
 
   it("422 응답 detail을 오류 영역에 표시한다", async () => {
-    request.mockResolvedValueOnce(supported).mockRejectedValueOnce(new ChatApiError(422, '422: {"detail":"시간과 건수를 정하세요"}'));
+    request.mockResolvedValueOnce(supported).mockResolvedValueOnce(supported).mockRejectedValueOnce(new ChatApiError(422, '422: {"detail":"시간과 건수를 정하세요"}'));
     const card = mount(); card.click("자동승인"); await flush(); card.click("켜기"); await flush();
     expect(card.text()).toContain("시간과 건수를 정하세요");
   });
@@ -433,6 +584,7 @@ describe("세션 자동승인 설정 카드", () => {
     expect(toggle().props.checked).toBe(true);
     expect(card.text()).toContain("순찰 설정을 저장하지 못했습니다.");
   });
+
   it("무기한 시간을 확인하면 hours를 null로 저장한다", async () => {
     confirm.mockReturnValue(true);
     const card = mount();
@@ -440,10 +592,10 @@ describe("세션 자동승인 설정 카드", () => {
     await flush();
     const label = card.render().find(item => item.type === "label" && content(item.props.children).startsWith("시간"))!;
     elements(label).find(item => item.type === "select")!.props.onChange?.({ target: { value: "unlimited" } });
-    card.click("켜기");
+    card.click("켜기"); await flush();
     expect(confirm).toHaveBeenCalledOnce();
     expect(confirm).toHaveBeenCalledWith(expect.stringContaining("직접 끌 때까지 자동승인이 유지됩니다."));
-    expect(JSON.parse(request.mock.calls[1][1]!.body as string).hours).toBeNull();
+    expect(JSON.parse(request.mock.calls.find(([, options]) => options?.method === "PUT")![1]!.body as string).hours).toBeNull();
     await flush();
   });
 
@@ -493,10 +645,10 @@ describe("세션 자동승인 설정 카드", () => {
     await flush();
     const label = card.render().find(item => item.type === "label" && content(item.props.children).startsWith("건수"))!;
     elements(label).find(item => item.type === "select")!.props.onChange?.({ target: { value: "unlimited" } });
-    card.click("켜기");
+    card.click("켜기"); await flush();
     expect(confirm).toHaveBeenCalledOnce();
     expect(confirm).toHaveBeenCalledWith(expect.stringContaining("만료 시간까지 횟수 제한 없이 자동승인합니다"));
-    expect(JSON.parse(request.mock.calls[1][1]!.body as string).max_count).toBeNull();
+    expect(JSON.parse(request.mock.calls.find(([, options]) => options?.method === "PUT")![1]!.body as string).max_count).toBeNull();
     await flush();
   });
 
@@ -548,8 +700,8 @@ describe("세션 자동승인 설정 카드", () => {
     checkbox("모든 항목 허용").props.onChange?.({ target: { checked: true } });
     expect(checkbox("모든 항목 허용").props.checked).toBe(true);
     expect(card.text()).toContain("주의");
-    card.click("켜기");
-    expect(JSON.parse(request.mock.calls[1][1]!.body as string)).toMatchObject({ allowed_opt_in: selectableKeys, allow_all: true, excluded_categories: [] });
+    card.click("켜기"); await flush();
+    expect(JSON.parse(request.mock.calls.find(([, options]) => options?.method === "PUT")![1]!.body as string)).toMatchObject({ allowed_opt_in: selectableKeys, allow_all: true, excluded_categories: [] });
     await flush();
     checkbox("모든 항목 허용").props.onChange?.({ target: { checked: true } });
     checkbox("실서버 배포 자동승인 허용").props.onChange?.({ target: { checked: false } });
@@ -557,8 +709,8 @@ describe("세션 자동승인 설정 카드", () => {
     const input = { indeterminate: false };
     checkbox("모든 항목 허용").props.ref?.(input);
     expect(input.indeterminate).toBe(true);
-    card.click("켜기");
-    expect(JSON.parse(request.mock.calls[3][1]!.body as string)).toMatchObject({ allowed_opt_in: selectableKeys.slice(1), allow_all: false, excluded_categories: ["production_deploy"] });
+    card.click("켜기"); await flush();
+    expect(JSON.parse(request.mock.calls.filter(([, options]) => options?.method === "PUT").at(-1)![1]!.body as string)).toMatchObject({ allowed_opt_in: selectableKeys.slice(1), allow_all: false, excluded_categories: ["production_deploy"] });
     await flush();
   });
 
@@ -596,22 +748,22 @@ describe("세션 자동승인 설정 카드", () => {
   it("읽기 조사 선택 후 켜기를 누르면 8시간·50건·기본 제외만 보낸다", async () => {
     const save = deferred<typeof on>();
     request.mockResolvedValueOnce({ ...off, excluded_categories: [...defaultKeys, "read_only"] })
-      .mockReturnValueOnce(save.promise).mockResolvedValueOnce(on);
+      .mockResolvedValueOnce({ ...off, excluded_categories: [...defaultKeys, "read_only"] }).mockReturnValueOnce(save.promise).mockResolvedValueOnce(on);
     const card = mount();
     card.click("자동승인");
     await flush();
     card.click("읽기 조사");
     expect(request).toHaveBeenCalledTimes(1);
-    card.click("켜기");
+    card.click("켜기"); await flush();
     expect(request).toHaveBeenLastCalledWith(policyPath, expect.objectContaining({ method: "PUT" }));
-    expect(JSON.parse(request.mock.calls[1][1]!.body as string)).toEqual({
+    expect(JSON.parse(request.mock.calls.find(([, options]) => options?.method === "PUT")![1]!.body as string)).toEqual({
       enabled: true, hours: 8, max_count: 50, excluded_categories: defaultKeys,
     });
     expect(card.text()).toContain("꺼짐");
-    expect(request).toHaveBeenCalledTimes(2);
+    expect(request).toHaveBeenCalledTimes(3);
     save.resolve(on);
     await flush();
-    expect(request).toHaveBeenNthCalledWith(3, policyPath, expect.objectContaining({ cache: "no-store" }));
+    expect(request).toHaveBeenNthCalledWith(4, policyPath, expect.objectContaining({ cache: "no-store" }));
     expect(card.text()).toContain("켜짐");
     expect(card.text()).toContain("남은 횟수 49/50");
   });
@@ -622,8 +774,8 @@ describe("세션 자동승인 설정 카드", () => {
     await flush();
     const label = card.render().find(item => item.type === "label" && content(item.props.children) === "읽기 도구")!;
     elements(label).find(item => item.type === "input")!.props.onChange?.({ target: { checked: true } });
-    card.click("켜기");
-    expect(JSON.parse(request.mock.calls[1][1]!.body as string).excluded_categories).toEqual([...defaultKeys, "read_only"]);
+    card.click("켜기"); await flush();
+    expect(JSON.parse(request.mock.calls.find(([, options]) => options?.method === "PUT")![1]!.body as string).excluded_categories).toEqual([...defaultKeys, "read_only"]);
     await flush();
   });
 
@@ -640,7 +792,7 @@ describe("세션 자동승인 설정 카드", () => {
   });
 
   it("PUT 403 안내를 표시하고 카드를 읽기 전용으로 전환한다", async () => {
-    request.mockResolvedValueOnce(on).mockRejectedValueOnce(new ChatApiError(403, "Human CEO authentication required"));
+    request.mockResolvedValueOnce(on).mockResolvedValueOnce(on).mockRejectedValueOnce(new ChatApiError(403, "Human CEO authentication required"));
     const card = mount();
     card.click("자동승인");
     await flush();
@@ -650,7 +802,7 @@ describe("세션 자동승인 설정 카드", () => {
     expect(card.text()).toContain("대표님 계정으로 로그인해야 켤 수 있습니다");
     expect(card.text()).toContain("켜짐");
     for (const name of ["갱신", "즉시 해제", "읽기 조사"]) expect(card.button(name).props.disabled).toBe(true);
-    expect(request).toHaveBeenCalledTimes(2);
+    expect(request).toHaveBeenCalledTimes(3);
     request.mockResolvedValueOnce(on);
     card.click("자동승인");
     await flush();
@@ -699,17 +851,25 @@ describe("세션 자동승인 설정 카드", () => {
 
   it("이전 세션의 늦은 PUT 성공은 후속 GET을 시작하지 않는다", async () => {
     const save = deferred<typeof on>();
-    request.mockResolvedValueOnce(off).mockReturnValueOnce(save.promise);
+    request
+      .mockResolvedValueOnce(off) // A initial GET
+      .mockResolvedValueOnce(off) // A preflight GET
+      .mockReturnValueOnce(save.promise); // A in-flight PUT
     const first = mount("A");
     first.click("자동승인");
     await flush();
     first.click("켜기");
+    await flush();
+    expect(request.mock.calls[2][0]).toBe("/chat/sessions/A/auto-approve-policy");
+    expect(request.mock.calls[2][1]?.method).toBe("PUT");
+    const putSignal = request.mock.calls[2][1]?.signal as AbortSignal;
     first.unmount();
+    expect(putSignal.aborted).toBe(true);
     const second = mount("B");
     second.click("자동승인");
     save.resolve(on);
     await flush();
-    expect(request).toHaveBeenCalledTimes(3);
+    expect(request).toHaveBeenCalledTimes(4);
     expect(second.text()).toContain("꺼짐");
   });
 
@@ -749,24 +909,24 @@ describe("세션 자동승인 설정 카드", () => {
   });
 
   it("저장 네트워크 오류 뒤 GET을 건너뛰고 사용자가 다시 시도할 수 있다", async () => {
-    request.mockResolvedValueOnce(off).mockRejectedValueOnce(new TypeError("Network error"))
-      .mockResolvedValueOnce(on).mockResolvedValueOnce(on);
+    request.mockResolvedValueOnce(off).mockResolvedValueOnce(off).mockRejectedValueOnce(new TypeError("Network error"))
+      .mockResolvedValueOnce(off).mockResolvedValueOnce(on).mockResolvedValueOnce(on);
     const card = mount();
     card.click("자동승인");
     await flush();
     card.click("켜기");
     await flush();
-    expect(request).toHaveBeenCalledTimes(2);
+    expect(request).toHaveBeenCalledTimes(3);
     expect(card.text()).toContain("꺼짐");
     card.click("다시 시도");
     await flush();
-    expect(request).toHaveBeenNthCalledWith(3, policyPath, expect.objectContaining({ method: "PUT" }));
-    expect(request).toHaveBeenCalledTimes(4);
+    expect(request).toHaveBeenNthCalledWith(5, policyPath, expect.objectContaining({ method: "PUT" }));
+    expect(request).toHaveBeenCalledTimes(6);
     expect(card.text()).toContain("켜짐");
   });
 
   it("PUT 성공 뒤 조회만 실패한 경우 PUT을 반복하지 않는다", async () => {
-    request.mockResolvedValueOnce(off).mockResolvedValueOnce(on)
+    request.mockResolvedValueOnce(off).mockResolvedValueOnce(off).mockResolvedValueOnce(on)
       .mockRejectedValueOnce(new ChatApiError(500, "unavailable")).mockResolvedValueOnce(on);
     const card = mount();
     card.click("자동승인");
@@ -780,8 +940,258 @@ describe("세션 자동승인 설정 카드", () => {
     expect(request).toHaveBeenNthCalledWith(4, policyPath, expect.objectContaining({ cache: "no-store" }));
     expect(card.text()).toContain("켜짐");
   });
-});
 
+  it("현재 세션·세션별 설정·조건부 사전 위임 3개 탭을 전환하며 순찰·내역은 현재 세션 탭에만 표시한다", async () => {
+    const onOpenHistory = vi.fn();
+    const card = mountComponent(() => SessionAutoApproveCard({ sessionId: "session-1", onOpenHistory }), true);
+    card.click("자동승인");
+    await flush();
+    expect(card.button("현재 세션").props).toMatchObject({ role: "tab" });
+    expect(card.button("세션별 설정").props).toMatchObject({ role: "tab" });
+    expect(card.button("조건부 사전 위임").props).toMatchObject({ role: "tab" });
+    expect(card.text()).toContain("스스로 일 찾아서 진행");
+    expect(card.button("자동승인 내역 보기")).toBeDefined();
+
+    // Switch to bulk manager tab
+    card.click("세션별 설정");
+    await flush();
+    expect(card.text()).not.toContain("스스로 일 찾아서 진행");
+    expect(card.button("자동승인 내역 보기")).toBeUndefined();
+    const mgrNode = card.render().find(el => (el.type as unknown) === SessionAutoApproveManager);
+    expect(mgrNode?.props).toMatchObject({ currentSessionId: "session-1", open: true });
+
+    // Switch to conditional pre-delegation tab
+    card.click("조건부 사전 위임");
+    await flush();
+    expect(card.text()).not.toContain("스스로 일 찾아서 진행");
+    const dlgNode = card.render().find(el => (el.type as unknown) === ApprovalDelegationSettings);
+    expect(dlgNode?.props).toMatchObject({ currentSessionId: "session-1", open: true });
+
+    // Switching back to current session re-fetches current session policy
+    card.click("현재 세션");
+    await flush();
+    expect(card.text()).toContain("스스로 일 찾아서 진행");
+    expect(request).toHaveBeenCalledTimes(2);
+  });
+
+  it("개별 세션 편집기(SessionAutoApproveEditor)는 대상 이름과 단건 소급 영향을 명시하고 순찰·내역을 섞지 않는다", async () => {
+    const onSaved = vi.fn();
+    request
+      .mockResolvedValueOnce({ ...off, policy_id: "pol-other-1" })
+      .mockResolvedValueOnce({ ...off, policy_id: "pol-other-1" })
+      .mockResolvedValueOnce(undefined)
+      .mockResolvedValueOnce({ ...on, policy_id: "pol-other-2" });
+    confirm.mockReturnValueOnce(false).mockReturnValueOnce(true);
+
+    const editor = mountComponent(
+      () => SessionAutoApproveEditor({
+        sessionId: "session-other",
+        sessionLabel: "배포 점검 방 (AADS)",
+        isOtherSession: true,
+        active: true,
+        onSaved,
+      }),
+      true,
+    );
+    await flush();
+
+    expect(request).toHaveBeenCalledWith("/chat/sessions/session-other/auto-approve-policy", expect.objectContaining({ cache: "no-store" }));
+    expect(editor.text()).toContain("대상 세션: 배포 점검 방 (AADS) (session-other)");
+    expect(editor.text()).toContain("이미 대기 중인 승인 카드 중 허용 범위에 해당하는 카드가 즉시 자동승인될 수 있습니다");
+    expect(editor.text()).not.toContain("스스로 일 찾아서 진행");
+    expect(editor.text()).not.toContain("자동승인 내역 보기");
+
+    // Cancel save -> no PUT
+    editor.click("켜기");
+    expect(confirm).toHaveBeenCalledWith(expect.stringContaining("배포 점검 방 (AADS) (session-other)"));
+    expect(confirm).toHaveBeenCalledWith(expect.stringContaining("이미 대기 중인 승인 카드"));
+    expect(request).toHaveBeenCalledTimes(1);
+
+    // Confirm save -> preflight GET + PUT (with expected_policy_id) + post-save GET, call onSaved
+    editor.click("켜기");
+    await flush();
+    expect(request).toHaveBeenNthCalledWith(2, "/chat/sessions/session-other/auto-approve-policy", expect.objectContaining({ cache: "no-store" }));
+    expect(request).toHaveBeenNthCalledWith(3, "/chat/sessions/session-other/auto-approve-policy", expect.objectContaining({ method: "PUT" }));
+    expect(JSON.parse(request.mock.calls[2][1]!.body as string).expected_policy_id).toBe("pol-other-1");
+    expect(request).toHaveBeenNthCalledWith(4, "/chat/sessions/session-other/auto-approve-policy", expect.objectContaining({ cache: "no-store" }));
+    expect(onSaved).toHaveBeenCalledOnce();
+  });
+
+  it("동일 인스턴스 SessionAutoApproveEditor의 sessionId A→B 전환 시 느린 A GET·PUT을 취소하고 B 재조회 전 저장을 차단한다", async () => {
+    const slowAGet = deferred<typeof on>();
+    const slowBGet = deferred<typeof off>();
+    request.mockReturnValueOnce(slowAGet.promise).mockReturnValueOnce(slowBGet.promise);
+
+    let currentSessionId = "session-A";
+    const onSaved = vi.fn();
+    const editor = mountComponent(
+      () => SessionAutoApproveEditor({
+        sessionId: currentSessionId,
+        sessionLabel: currentSessionId,
+        isOtherSession: true,
+        active: true,
+        onSaved,
+      }),
+      true,
+    );
+
+    const aGetSignal = request.mock.calls[0][1]?.signal as AbortSignal;
+    expect(request.mock.calls[0][0]).toBe("/chat/sessions/session-A/auto-approve-policy");
+
+    // Switch same instance from A to B while A GET is still in-flight
+    currentSessionId = "session-B";
+    editor.render();
+    expect(aGetSignal.aborted).toBe(true);
+    expect(request).toHaveBeenCalledTimes(2);
+    expect(request.mock.calls[1][0]).toBe("/chat/sessions/session-B/auto-approve-policy");
+    // Cannot save B before B GET finishes
+    expect(editor.button("켜기").props.disabled).toBe(true);
+    editor.click("켜기");
+    expect(request).toHaveBeenCalledTimes(2);
+
+    // Resolve B GET first, then resolve stale A GET late
+    slowBGet.resolve({ ...off, excluded_categories: [...defaultKeys, "read_only"] });
+    await flush();
+    slowAGet.resolve(on);
+    await flush();
+
+    // B's values remain intact (off, read_only excluded), A's "켜짐" did not leak
+    expect(editor.text()).toContain("꺼짐");
+    expect(editor.text()).not.toContain("켜짐");
+    expect(editor.text()).not.toContain("49/50");
+
+    // Now test slow A PUT followed by switch to B
+    request.mockReset();
+    const slowAPut = deferred<undefined>();
+    const nextBGet = deferred<typeof off>();
+    request
+      .mockResolvedValueOnce({ ...on, policy_id: "pol-A" }) // A initial GET
+      .mockResolvedValueOnce({ ...on, policy_id: "pol-A" }) // A preflight GET
+      .mockReturnValueOnce(slowAPut.promise) // A slow PUT
+      .mockReturnValueOnce(nextBGet.promise); // B GET after switch
+    confirm.mockReturnValue(true);
+
+    let putSessionId = "session-A";
+    const editor2 = mountComponent(
+      () => SessionAutoApproveEditor({
+        sessionId: putSessionId,
+        sessionLabel: putSessionId,
+        isOtherSession: true,
+        active: true,
+        onSaved,
+      }),
+      true,
+    );
+    await flush();
+    expect(editor2.text()).toContain("켜짐");
+    const hourLabel = editor2.render().find(item => item.type === "label" && content(item.props.children).startsWith("시간"))!;
+    elements(hourLabel).find(item => item.type === "select")!.props.onChange?.({ target: { value: "24" } });
+    editor2.click("갱신");
+    await flush();
+    const aPutSignal = request.mock.calls[2][1]?.signal as AbortSignal;
+    expect(request.mock.calls[2][0]).toBe("/chat/sessions/session-A/auto-approve-policy");
+    expect(request.mock.calls[2][1]?.method).toBe("PUT");
+    expect(JSON.parse(request.mock.calls[2][1]!.body as string).expected_policy_id).toBe("pol-A");
+
+    // Switch same instance to B before A PUT finishes
+    putSessionId = "session-B";
+    editor2.render();
+    expect(aPutSignal.aborted).toBe(true);
+    expect(editor2.button("켜기").props.disabled).toBe(true);
+    const hourLabelB = editor2.render().find(item => item.type === "label" && content(item.props.children).startsWith("시간"))!;
+    expect(elements(hourLabelB).find(item => item.type === "select")!.props.value).toBe(1);
+    editor2.click("켜기");
+    expect(request).toHaveBeenCalledTimes(4);
+
+    // Resolve stale A PUT late -> must NOT trigger follow-up GET or onSaved
+    slowAPut.resolve(undefined);
+    await flush();
+    expect(request).toHaveBeenCalledTimes(4);
+    expect(onSaved).not.toHaveBeenCalled();
+
+    // Resolve B GET -> B values intact
+    nextBGet.resolve(off);
+    await flush();
+    expect(editor2.text()).toContain("꺼짐");
+    expect(editor2.text()).not.toContain("49/50");
+  });
+
+  it("[R6 회귀] 동일 인스턴스 SessionAutoApproveCard의 현재 세션 A→B 전환 시 실제 초기 GET → 사전 GET → PUT method·경로 확인 후 느린 PUT을 취소하고 B를 재조회한다", async () => {
+    const aPolicy = { ...on, policy_id: "pol-card-A1" };
+    const slowAPut = deferred<undefined>();
+    const slowAPatrol = deferred<{ enabled: boolean; global_enabled: boolean; last_patrol_at: string | null }>();
+    const bGet = deferred<Policy>();
+    const bPatrol = deferred<{ enabled: boolean; global_enabled: boolean; last_patrol_at: string | null }>();
+
+    request
+      .mockResolvedValueOnce(aPolicy) // [0] A initial GET
+      .mockResolvedValueOnce(aPolicy) // [1] A preflight GET before PUT
+      .mockReturnValueOnce(slowAPut.promise) // [2] A actual slow PUT
+      .mockReturnValueOnce(bGet.promise); // [3] B initial GET on switch
+    patrolRequest
+      .mockReturnValueOnce(slowAPatrol.promise) // A slow patrol
+      .mockReturnValueOnce(bPatrol.promise); // B patrol on switch
+
+    let currentSessionId = "session-A";
+    const card = mountComponent(() => SessionAutoApproveCard({ sessionId: currentSessionId }), true);
+    card.click("자동승인");
+    await flush();
+    expect(card.text()).toContain("켜짐");
+    expect(request).toHaveBeenCalledTimes(1);
+    expect(request.mock.calls[0][0]).toBe("/chat/sessions/session-A/auto-approve-policy");
+    expect(request.mock.calls[0][1]?.method).toBeUndefined();
+
+    // Trigger PUT ("갱신"): must advance past preflight GET [1] to actual PUT [2]
+    card.click("갱신");
+    await flush();
+
+    expect(request).toHaveBeenCalledTimes(3);
+    // [1] Preflight GET verification
+    expect(request.mock.calls[1][0]).toBe("/chat/sessions/session-A/auto-approve-policy");
+    expect(request.mock.calls[1][1]?.method).toBeUndefined();
+    expect(request.mock.calls[1][1]).toMatchObject({ cache: "no-store" });
+    // [2] Actual PUT method, path, and expected_policy_id verification while in-flight
+    expect(request.mock.calls[2][0]).toBe("/chat/sessions/session-A/auto-approve-policy");
+    expect(request.mock.calls[2][1]?.method).toBe("PUT");
+    expect(JSON.parse(request.mock.calls[2][1]!.body as string)).toMatchObject({
+      enabled: true,
+      expected_policy_id: "pol-card-A1",
+    });
+
+    const aPutSignal = request.mock.calls[2][1]?.signal as AbortSignal;
+    const aPatrolSignal = patrolRequest.mock.calls[0][1]?.signal as AbortSignal;
+    expect(aPutSignal.aborted).toBe(false);
+
+    // Switch current session A -> B on same card instance while A's actual PUT is still in-flight
+    currentSessionId = "session-B";
+    card.render();
+    expect(aPutSignal.aborted).toBe(true);
+    expect(aPatrolSignal.aborted).toBe(true);
+    expect(request).toHaveBeenCalledTimes(4);
+    expect(request.mock.calls[3][0]).toBe("/chat/sessions/session-B/auto-approve-policy");
+    expect(request.mock.calls[3][1]?.method).toBeUndefined();
+    expect(patrolRequest.mock.calls[1][0]).toBe("/chat/sessions/session-B/work-patrol");
+
+    // B cannot be saved before B GET completes
+    expect(card.button("켜기").props.disabled).toBe(true);
+    card.click("켜기");
+    expect(request).toHaveBeenCalledTimes(4);
+
+    // Late A PUT and A patrol responses must be discarded without starting follow-up GET on A
+    slowAPut.resolve(undefined);
+    slowAPatrol.resolve({ enabled: true, global_enabled: true, last_patrol_at: "2026-12-04T15:05:00Z" });
+    await flush();
+    expect(request).toHaveBeenCalledTimes(4);
+
+    // B responses populate B cleanly
+    bGet.resolve({ ...off, policy_id: null });
+    bPatrol.resolve({ enabled: false, global_enabled: true, last_patrol_at: null });
+    await flush();
+    expect(card.text()).toContain("꺼짐");
+    expect(card.text()).not.toContain("49/50");
+    expect(card.render().find(item => item.props.role === "switch")!.props.checked).toBe(false);
+  });
+});
 
 describe("자동승인 종료 안내", () => {
   function expired(metadata: Record<string, unknown> = {}) {
