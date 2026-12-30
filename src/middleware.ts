@@ -4,6 +4,8 @@ const PUBLIC_PATHS = ["/login", "/signup", "/invite/accept", "/impersonate", "/e
 
 const KAKAOBOT_ALLOWED = ["/kakaobot", "/login", "/signup", "/api", "/_next", "/favicon.ico", "/manifest.json", "/manifest-kakaobot.json", "/icon-", "/apple-touch-icon.png", "/sw.js", "/manifest.webmanifest"];
 
+const ASSETLINKS_PATH = "/.well-known/assetlinks.json";
+
 const PUBLIC_REPORT_FILE = /^\/reports\/[^/]+\.(?:html|htm|pdf|txt|md|csv|json)$/;
 const UNNI_RECIPE_PATH = "/unni-naengmyeon/recipes";
 const FOOD_BIZ_RECIPE_URL = "https://fb.newtalk.kr/unni-naengmyeon/recipes";
@@ -111,7 +113,7 @@ export async function middleware(request: NextRequest) {
   }
 
   // 공개 경로는 인증 불필요
-  if (PUBLIC_PATHS.some((p) => pathname.startsWith(p)) || PUBLIC_REPORT_FILE.test(pathname)) {
+  if ((!isFoodBiz && pathname === ASSETLINKS_PATH) || PUBLIC_PATHS.some((p) => pathname.startsWith(p)) || PUBLIC_REPORT_FILE.test(pathname)) {
     return NextResponse.next();
   }
 
@@ -127,5 +129,7 @@ export async function middleware(request: NextRequest) {
 }
 
 export const config = {
-  matcher: ["/((?!_next/static|_next/image|favicon\\.ico|manifest\\.json|manifest-kakaobot\\.json|icon-|apple-touch-icon|sw\\.js|manifest\\.webmanifest).*)"],
+  matcher: ["/((?!\\.well-known/assetlinks\\.json$|_next/static|_next/image|favicon\\.ico|manifest\\.json|manifest-kakaobot\\.json|icon-|apple-touch-icon|sw\\.js|manifest\\.webmanifest).*)",
+    { source: "/.well-known/assetlinks.json", has: [{ type: "host", value: "(?:kakaobot|fb|unni|gomyunghee)\\.newtalk\\.kr" }] },
+  ],
 };
