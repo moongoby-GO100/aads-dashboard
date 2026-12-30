@@ -44,6 +44,7 @@ type Draft = {
   allowed: string[];
   allowAny: boolean;
   allowedManual: string[];
+  managerDecide: boolean;
 };
 export type Policy = {
   policy_id?: string | null;
@@ -59,6 +60,7 @@ export type Policy = {
   selectable_categories?: { key: string; label: string; risk: string }[];
   allowed_categories?: string[];
   allow_all?: boolean;
+  manager_decide?: boolean;
   supports_allow_any?: boolean;
   supports_unlimited_extended?: boolean;
   allow_any?: boolean;
@@ -76,8 +78,8 @@ type Failure = { method: Method; message: string; retry: boolean };
 type WorkPatrol = { enabled: boolean; global_enabled: boolean; last_patrol_at: string | null };
 export type DialogTab = "current" | "all" | "delegations";
 
-const READ_PRESET: Draft = { hours: 8, maxCount: 50, excludeRead: false, allowed: [], allowAny: false, allowedManual: [] };
-const INITIAL_DRAFT: Draft = { hours: 1, maxCount: 20, excludeRead: false, allowed: [], allowAny: false, allowedManual: [] };
+const READ_PRESET: Draft = { hours: 8, maxCount: 50, excludeRead: false, allowed: [], allowAny: false, allowedManual: [], managerDecide: false };
+const INITIAL_DRAFT: Draft = { hours: 1, maxCount: 20, excludeRead: false, allowed: [], allowAny: false, allowedManual: [], managerDecide: false };
 const TEMPLATE_HINT = "서버 지원 예정 — 지금 켜도 해당 카드는 자동승인되지 않습니다";
 const APPROVAL_NOTICE = "허용한 항목은 위험도가 높아도 자동승인됩니다. 분류할 수 없는 작업, 실매매, 승인 게이트 변경, 삭제, 비밀번호·자격증명, 최고위험 작업은 계속 승인카드로 올라옵니다.";
 const SINGLE_SESSION_RETROACTIVE_NOTICE = "저장 시 이 세션에 이미 대기 중인 승인 카드 중 허용 범위에 해당하는 카드가 즉시 자동승인될 수 있습니다.";
@@ -123,6 +125,7 @@ function draftFromPolicy(policy: Policy): Draft {
     allowed: policy.allowed_categories ?? [],
     allowAny: policy.supports_allow_any === true && policy.allow_any === true,
     allowedManual: policy.supports_allow_any === true ? policy.allowed_always_manual ?? [] : [],
+    managerDecide: policy.manager_decide === true,
   };
 }
 
@@ -181,6 +184,8 @@ function useSessionAutoApprovePolicy({
   const [permissionNotice, setPermissionNotice] = useState<string | null>(null);
   const [failure, setFailure] = useState<Failure | null>(null);
   const [policy, setPolicy] = useState<Policy | null>(null);
+  const [statusUncertain, setStatusUncertain] = useState(false);
+  const [managerWorkspaceSession, setManagerWorkspaceSession] = useState<string | null>(null);
   const [draft, setDraft] = useState(INITIAL_DRAFT);
   const [clock, setClock] = useState({ now: 0, expires: 0 });
   const path = `/chat/sessions/${encodeURIComponent(sessionId)}/auto-approve-policy`;
@@ -193,6 +198,8 @@ function useSessionAutoApprovePolicy({
       setPermissionNotice(null);
       setFailure(null);
       setPolicy(null);
+      setStatusUncertain(false);
+      setManagerWorkspaceSession(null);
       setDraft(INITIAL_DRAFT);
       setClock({ now: 0, expires: 0 });
     }
@@ -221,7 +228,8 @@ function useSessionAutoApprovePolicy({
     .map(key => formatCategoryLabel(key, selectable));
   const sensitive = highLabels.length > 0 || activeDraft.allowAny || activeDraft.allowedManual.length > 0
     || (!supportsAllowAny && (activePolicy?.allow_any === true || !!activePolicy?.allowed_always_manual?.length));
-  const needsLimits = sensitive && (activeDraft.hours === null || activeDraft.maxCount === null);
+  const showManagerDecide = typeof activePolicy?.manager_decide === "boolean" && managerWorkspaceSession === sessionId;
+  const needsLimits = (sensitive || (showManagerDecide && activeDraft.managerDecide)) && (activeDraft.hours === null || activeDraft.maxCount === null);
   const categories = supportsSelection ? selectable.map(category => category.key) : [];
   const allSelected = categories.length > 0 && categories.every(key => activeDraft.allowed.includes(key));
   const selectedCount = categories.filter(key => activeDraft.allowed.includes(key)).length;
@@ -253,6 +261,7 @@ function useSessionAutoApprovePolicy({
   function applyPolicy(next: Policy) {
     const nextDraft = draftFromPolicy(next);
     setPolicy(next);
+    setStatusUncertain(false);
     setDraft(nextDraft);
     const now = Date.now();
     const remaining = typeof next.remaining_seconds === "number" && Number.isFinite(next.remaining_seconds)
@@ -304,6 +313,7 @@ function useSessionAutoApprovePolicy({
     setBusy(true);
     setFailure(null);
     let attempted = method;
+    let saved = false;
     let latestPolicyForPut: Policy | null = pinnedPolicy;
     try {
       if (method === "PUT") {
@@ -331,19 +341,61 @@ function useSessionAutoApprovePolicy({
             ...(activeDraft.excludeRead ? ["read_only"] : []),
           ],
           ...(supportsAllowAny ? { allow_any: activeDraft.allowAny, allowed_always_manual: activeDraft.allowedManual } : {}),
-          ...(supportsSelection ? { allowed_opt_in: activeDraft.allowed.filter(key => categories.includes(key)), allow_all: allSelected } : {}),
+          ...(supportsSelection ? { allowed_opt_in: [
+            ...activeDraft.allowed.filter(key => categories.includes(key)),
+            ...((showManagerDecide ? activeDraft.managerDecide : activePolicy?.manager_decide === true) ? ["manager_decide"] : []),
+          ], allow_all: allSelected } : {}),
           ...(hasPolicyId ? { expected_policy_id: latestPolicyForPut!.policy_id ?? null } : {}),
         }) : undefined;
-        await chatApi(path, { method, body, signal });
+        const response = await chatApi<unknown>(path, { method, body, signal });
         if (epoch.current !== requestEpoch || activeSessionRef.current !== targetSessionId) return;
+        saved = true;
+        const candidate = response as Partial<Policy> | null;
+        if (candidate && typeof candidate === "object" && typeof candidate.enabled === "boolean"
+          && (typeof candidate.remaining_seconds === "number" || candidate.remaining_seconds === null)
+          && (typeof candidate.remaining_count === "number" || candidate.remaining_count === null)
+          && Array.isArray(candidate.excluded_categories)
+          && (typeof pinnedPolicy?.manager_decide !== "boolean" || typeof candidate.manager_decide === "boolean")) {
+          applyPolicy(candidate as Policy);
+        } else {
+          // A successful write without a policy body does not establish current remaining limits.
+          setPolicy({ ...pinnedPolicy!, enabled: method === "PUT", remaining_seconds: 0, remaining_count: 0,
+            unlimited: false, unlimited_time: false, expires_at: null });
+          setClock({ now: 0, expires: 0 });
+          if (method === "PUT") setDraft(activeDraft);
+          setStatusUncertain(true);
+        }
       }
       attempted = "GET";
       const next = await chatApi<Policy>(path, { cache: "no-store", signal });
       if (epoch.current !== requestEpoch || activeSessionRef.current !== targetSessionId) return;
       applyPolicy(next);
+      if (typeof next.manager_decide === "boolean") {
+        try {
+          const [session, workspaces] = await Promise.all([
+            chatApi<{ workspace_id: string }>(`/chat/sessions/${encodeURIComponent(targetSessionId)}`, { cache: "no-store", signal }),
+            chatApi<{ id: string; project_key?: string | null; name?: string; display_name?: string }[]>("/chat/workspaces", { cache: "no-store", signal }),
+          ]);
+          if (epoch.current !== requestEpoch || activeSessionRef.current !== targetSessionId) return;
+          const workspace = workspaces.find(item => item.id === session.workspace_id);
+          const eligible = workspace?.project_key?.trim().toUpperCase() === "CEO"
+            && [workspace.name?.trim(), workspace.display_name?.trim()].includes("[CEO] 통합지시");
+          setManagerWorkspaceSession(eligible ? targetSessionId : null);
+        } catch {
+          if (epoch.current !== requestEpoch || activeSessionRef.current !== targetSessionId) return;
+          setManagerWorkspaceSession(null);
+        }
+      } else setManagerWorkspaceSession(null);
       if (method !== "GET") onSaved?.();
     } catch (error) {
       if (epoch.current !== requestEpoch || activeSessionRef.current !== targetSessionId) return;
+      if (saved) {
+        setFailure({ method: "GET", message: method === "PUT"
+          ? "설정은 저장했습니다. 최신 상태를 다시 불러오지 못했습니다."
+          : "자동승인을 해제했습니다. 최신 상태를 다시 불러오지 못했습니다.", retry: true });
+        onSaved?.();
+        return;
+      }
       const status = error instanceof ChatApiError ? error.status : undefined;
       if (status === 409 && attempted !== "GET") {
         setPolicy(null);
@@ -364,9 +416,10 @@ function useSessionAutoApprovePolicy({
         }
         return;
       }
+      if (attempted === "PUT" && pinnedPolicy) setDraft(prev => ({ ...prev, managerDecide: pinnedPolicy.manager_decide === true }));
       if (status === 403 && attempted !== "GET") {
         setPermissionNotice(attempted === "PUT"
-          ? "대표님 계정으로 로그인해야 켤 수 있습니다"
+          ? "대표님 계정으로 로그인해야 켤 수 있습니다. 로그인한 뒤 항목을 다시 선택하고 저장해 주세요."
           : "이 세션의 자동승인을 해제할 권한이 없습니다.");
         return;
       }
@@ -378,10 +431,11 @@ function useSessionAutoApprovePolicy({
           else if (parsed.detail) detail = JSON.stringify(parsed.detail);
         } catch { detail = error.message.replace(/^422:\s*/, ""); }
       }
-      const message = detail || (attempted === "PUT"
+      const message = (method === "GET" && activeFailure?.method === "GET" ? activeFailure.message : undefined) || detail || (attempted === "PUT"
         ? "자동승인 설정을 저장하지 못했습니다."
         : attempted === "DELETE" ? "자동승인을 해제하지 못했습니다." : "자동승인 상태를 불러오지 못했습니다.");
-      setFailure({ method: attempted, message, retry: status === undefined || status >= 500 });
+      const managerChanged = attempted === "PUT" && activeDraft.managerDecide !== (pinnedPolicy?.manager_decide === true);
+      setFailure({ method: attempted, message: managerChanged ? `${message} 이전 상태로 복원했습니다. 항목을 다시 선택하고 저장해 주세요.` : message, retry: !managerChanged && (method === "GET" && activeFailure?.retry === true || status === undefined || status >= 500) });
     } finally {
       if (epoch.current === requestEpoch) {
         request.current = null;
@@ -398,12 +452,14 @@ function useSessionAutoApprovePolicy({
     permissionNotice: activePermissionNotice,
     failure: activeFailure,
     policy: activePolicy,
+    statusUncertain: sameSession && statusUncertain,
     draft: activeDraft,
     setDraft,
     seconds,
     enabled,
     supportsSelection,
     supportsAllowAny,
+    showManagerDecide,
     manualCategories,
     needsLimits,
     categories,
@@ -424,12 +480,14 @@ function renderPolicyEditor(state: ReturnType<typeof useSessionAutoApprovePolicy
     permissionNotice,
     failure,
     policy,
+    statusUncertain,
     draft,
     setDraft,
     seconds,
     enabled,
     supportsSelection,
     supportsAllowAny,
+    showManagerDecide,
     manualCategories,
     needsLimits,
     categories,
@@ -451,7 +509,8 @@ function renderPolicyEditor(state: ReturnType<typeof useSessionAutoApprovePolicy
           <div>{SINGLE_SESSION_RETROACTIVE_NOTICE}</div>
         </div>
       )}
-      {policy && <div role="status">
+      {policy && statusUncertain && <div role="status">최신 자동승인 상태 확인 필요</div>}
+      {policy && !statusUncertain && <div role="status">
         <strong>{enabled ? "켜짐" : "꺼짐"}</strong>
         <div style={row}>
           <span>남은 시간 {policy.unlimited_time === true && enabled ? "무기한" : formatRemaining(enabled ? seconds : 0)}</span>
@@ -515,6 +574,16 @@ function renderPolicyEditor(state: ReturnType<typeof useSessionAutoApprovePolicy
           {isHighRiskCategory(key, policy?.selectable_categories) && draft.allowed.includes(key) && <span style={{ color: "var(--ct-warning)", border: "1px solid var(--ct-warning)", borderRadius: 5, padding: "1px 4px" }}>주의</span>}
         </label>)}
       </fieldset>}
+      {showManagerDecide && <div>
+        <label style={checkLabel}>
+          <input type="checkbox" checked={draft.managerDecide} disabled={!canEdit} onChange={event => {
+            const checked = event.target.checked;
+            setDraft(prev => ({ ...prev, managerDecide: checked }));
+          }} />
+          담당 세션 승인 카드 대리 결정
+        </label>
+        <p>이 세션이 담당 세션의 승인 카드를 대신 결정합니다. GO100·KIS, 실매매, 운영 배포, 자격증명, 결제는 제외됩니다.</p>
+      </div>}
       <label style={checkLabel}>
         <input type="checkbox" checked={draft.allowAny} disabled={!canEdit || !supportsAllowAny} onChange={event => {
           const checked = event.target.checked;
@@ -537,7 +606,7 @@ function renderPolicyEditor(state: ReturnType<typeof useSessionAutoApprovePolicy
         </label>)}
       </fieldset>
       {!supportsAllowAny && <p>서버 지원 예정 — 릴리스 후 켤 수 있습니다</p>}
-      {needsLimits && <p role="alert">고위험 항목, 전부 자동승인과 항상 수동 항목은 시간·건수 상한이 있어야 켤 수 있습니다</p>}
+      {needsLimits && <p role="alert">고위험 항목, 전부 자동승인과 항상 수동 항목은 시간·건수 상한이 있어야 켤 수 있습니다. 담당 세션 대리 결정에도 시간·건수 상한이 필요합니다.</p>}
       <fieldset style={group}>
         <legend>제외 항목</legend>
         {!supportsSelection && DEFAULT_EXCLUSIONS.map(([key, label]) => <label key={key} style={checkLabel}>

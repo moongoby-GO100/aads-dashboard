@@ -20,6 +20,8 @@ const requests = vi.hoisted(() => ({
   history: vi.fn(),
   policiesList: vi.fn(),
   delegations: vi.fn(),
+  session: vi.fn(),
+  workspaces: vi.fn(),
 }));
 
 function sameDependencies(previous: readonly unknown[], next: readonly unknown[]) {
@@ -79,6 +81,8 @@ vi.mock("react", async importOriginal => ({
 vi.mock("@/app/chat/api", async importOriginal => ({
   ...await importOriginal<typeof import("@/app/chat/api")>(),
   chatApi: (path: string, options?: RequestInit, apiOptions?: unknown) => {
+    if (path === "/chat/workspaces") return requests.workspaces(path, options);
+    if (/^\/chat\/sessions\/[^/]+$/.test(path)) return requests.session(path, options);
     if (path.endsWith("/work-patrol")) return requests.patrol(path, options);
     if (path.includes("/auto-approvals?")) return requests.history(path, options);
     if (path.startsWith("/chat/auto-approve-policies")) return requests.policiesList(path, options);
@@ -172,6 +176,8 @@ const selectableOff = { ...off, selectable_categories: selectableKeys.map((key, 
 const flush = () => new Promise<void>(resolve => setImmediate(resolve));
 
 beforeEach(() => {
+  requests.session.mockReset().mockResolvedValue({ workspace_id: "ceo" });
+  requests.workspaces.mockReset().mockResolvedValue([{ id: "ceo", project_key: "CEO", name: "[CEO] 통합지시" }]);
   request.mockReset().mockResolvedValue(off);
   patrolRequest.mockReset().mockResolvedValue({ enabled: true, global_enabled: true, last_patrol_at: null });
   requests.policiesList.mockReset().mockResolvedValue({ items: [], next_after: null });
@@ -198,6 +204,124 @@ describe("세션 자동승인 설정 카드", () => {
     const item = card.render().find(element => element.type === "label" && content(element.props.children).includes(label))!;
     return elements(item).find(element => element.type === "input")!;
   }
+
+  it.each([[true, true], [true, false], [false, true], [false, false]])("저장 후 재조회 실패 시 대리 결정 %s 유지 (정책 응답 %s)", async (selected, hasResponse) => {
+    const base = { ...selectableOff, enabled: true, remaining_seconds: 3600, remaining_count: 20, manager_decide: !selected };
+    const saved = { ...base, manager_decide: selected };
+    request.mockResolvedValueOnce(base).mockResolvedValueOnce(base).mockResolvedValueOnce(hasResponse ? saved : undefined).mockRejectedValueOnce(new Error("offline")).mockResolvedValueOnce(base);
+    const card = mount(); card.click("자동승인"); await flush(); await flush();
+    checkbox(card, "담당 세션 승인 카드 대리 결정").props.onChange?.({ target: { checked: selected } });
+    card.click("갱신"); await flush(); await flush();
+    expect(checkbox(card, "담당 세션 승인 카드 대리 결정").props.checked).toBe(selected);
+    expect(card.text()).toContain("설정은 저장했습니다. 최신 상태를 다시 불러오지 못했습니다.");
+    expect(checkbox(card, "담당 세션 승인 카드 대리 결정").props.disabled).toBe(true);
+    if (!hasResponse) expect(card.text()).toContain("최신 자동승인 상태 확인 필요");
+    card.click("다시 시도"); await flush(); await flush();
+    expect(request).toHaveBeenCalledTimes(5);
+    expect(request.mock.calls[4][1]?.method).toBeUndefined();
+    expect(checkbox(card, "담당 세션 승인 카드 대리 결정").props.checked).toBe(!selected);
+    expect(card.text()).not.toContain("설정은 저장했습니다.");
+  });
+
+  it.each([true, false])("해제 성공 후 재조회 실패 (정책 응답 %s)", async hasResponse => {
+    const base = { ...selectableOff, enabled: true, remaining_seconds: 3600, remaining_count: 20, manager_decide: true };
+    const disabled = { ...base, enabled: false, remaining_seconds: 0, remaining_count: 0, manager_decide: false };
+    request.mockResolvedValueOnce(base).mockResolvedValueOnce(hasResponse ? disabled : undefined).mockRejectedValueOnce(new Error("offline"));
+    confirm.mockReturnValue(true);
+    const card = mount(); card.click("자동승인"); await flush(); await flush();
+    card.click("즉시 해제"); await flush(); await flush();
+    expect(card.text()).toContain("자동승인을 해제했습니다. 최신 상태를 다시 불러오지 못했습니다.");
+    expect(card.text()).not.toContain("켜짐");
+    expect(checkbox(card, "담당 세션 승인 카드 대리 결정").props.disabled).toBe(true);
+  });
+
+  it("재조회 실패 뒤 세션을 바꾸면 이전 값과 안내를 지운다", async () => {
+    const base = { ...selectableOff, manager_decide: false };
+    const saved = { ...base, enabled: true, remaining_seconds: 3600, remaining_count: 20, manager_decide: true };
+    request.mockResolvedValueOnce(base).mockResolvedValueOnce(base).mockResolvedValueOnce(saved)
+      .mockRejectedValueOnce(new Error("offline")).mockResolvedValueOnce(base);
+    let current = "A";
+    confirm.mockReturnValue(true);
+    const editor = mountComponent(() => SessionAutoApproveEditor({ sessionId: current, active: true }), true);
+    await flush(); await flush();
+    checkbox(editor, "담당 세션 승인 카드 대리 결정").props.onChange?.({ target: { checked: true } });
+    editor.click("켜기"); await flush(); await flush();
+    expect(editor.text()).toContain("설정은 저장했습니다.");
+    current = "B"; editor.render(); await flush(); await flush();
+    expect(editor.text()).not.toContain("설정은 저장했습니다.");
+    expect(checkbox(editor, "담당 세션 승인 카드 대리 결정").props.checked).toBe(false);
+  });
+
+  it("저장 성공 후 재조회 실패에도 목록 갱신 콜백을 호출한다", async () => {
+    const saved = vi.fn();
+    confirm.mockReturnValue(true);
+    request.mockResolvedValueOnce(off).mockResolvedValueOnce(off).mockResolvedValueOnce(on).mockRejectedValueOnce(new Error("offline"));
+    const editor = mountComponent(() => SessionAutoApproveEditor({ sessionId: "A", active: true, onSaved: saved }), true);
+    await flush(); editor.click("켜기"); await flush();
+    expect(saved).toHaveBeenCalledOnce();
+  });
+
+  it("담당 세션 대리 결정은 명시적으로 켜고 끄며 재조회한다", async () => {
+    const base = { ...selectableOff, manager_decide: false };
+    const saved = { ...base, enabled: true, manager_decide: true, remaining_seconds: 3600, remaining_count: 20 };
+    request.mockResolvedValueOnce(base).mockResolvedValueOnce(base).mockResolvedValueOnce(undefined).mockResolvedValueOnce(saved)
+      .mockResolvedValueOnce(saved).mockResolvedValueOnce(undefined).mockResolvedValueOnce(base);
+    const card = mount();
+    card.click("자동승인");
+    await flush(); await flush();
+    const label = "담당 세션 승인 카드 대리 결정";
+    expect(checkbox(card, label).props.checked).toBe(false);
+    checkbox(card, "모든 항목 허용").props.onChange?.({ target: { checked: true } });
+    expect(checkbox(card, label).props.checked).toBe(false);
+    checkbox(card, "모든 항목 허용").props.onChange?.({ target: { checked: false } });
+    checkbox(card, label).props.onChange?.({ target: { checked: true } });
+    card.click("켜기"); await flush(); await flush();
+    expect(JSON.parse(request.mock.calls[2][1]!.body as string).allowed_opt_in).toContain("manager_decide");
+    expect(checkbox(card, label).props.checked).toBe(true);
+    checkbox(card, label).props.onChange?.({ target: { checked: false } });
+    card.click("갱신"); await flush(); await flush();
+    expect(JSON.parse(request.mock.calls[5][1]!.body as string).allowed_opt_in).not.toContain("manager_decide");
+    expect(checkbox(card, label).props.checked).toBe(false);
+  });
+
+  it("모든 항목 허용으로 저장해도 대리 결정은 포함하지 않는다", async () => {
+    const base = { ...selectableOff, manager_decide: false };
+    request.mockResolvedValue(base);
+    confirm.mockReturnValue(true);
+    const card = mount(); card.click("자동승인"); await flush(); await flush();
+    checkbox(card, "모든 항목 허용").props.onChange?.({ target: { checked: true } });
+    card.click("켜기"); await flush(); await flush();
+    const body = JSON.parse(request.mock.calls.find(call => call[1]?.method === "PUT")![1]!.body as string);
+    expect(body.allow_all).toBe(true);
+    expect(body.allowed_opt_in).not.toContain("manager_decide");
+  });
+
+  it("대리 결정은 시간과 건수 상한을 요구하고 실패 시 이전 상태로 복원한다", async () => {
+    const base = { ...selectableOff, manager_decide: false };
+    request.mockResolvedValueOnce(base).mockResolvedValueOnce(base).mockRejectedValueOnce(new Error("offline"));
+    const card = mount(); card.click("자동승인"); await flush(); await flush();
+    const label = "담당 세션 승인 카드 대리 결정";
+    checkbox(card, label).props.onChange?.({ target: { checked: true } });
+    const select = (name: string) => elements(card.render().find(item => item.type === "label" && content(item.props.children).startsWith(name))!).find(item => item.type === "select")!;
+    select("시간").props.onChange?.({ target: { value: "unlimited" } });
+    expect(card.button("켜기").props.disabled).toBe(true);
+    select("시간").props.onChange?.({ target: { value: "1" } });
+    select("건수").props.onChange?.({ target: { value: "unlimited" } });
+    expect(card.button("켜기").props.disabled).toBe(true);
+    select("건수").props.onChange?.({ target: { value: "20" } });
+    card.click("켜기"); await flush();
+    expect(checkbox(card, label).props.checked).toBe(false);
+    expect(card.text()).toContain("항목을 다시 선택하고 저장해 주세요");
+  });
+
+  it("미지원 서버 또는 다른 워크스페이스에서는 대리 결정 항목을 숨긴다", async () => {
+    const old = mount(); old.click("자동승인"); await flush();
+    expect(old.text()).not.toContain("담당 세션 승인 카드 대리 결정");
+    request.mockResolvedValueOnce({ ...selectableOff, manager_decide: false });
+    requests.workspaces.mockResolvedValueOnce([{ id: "ceo", project_key: "AADS", name: "[CEO] 통합지시" }]);
+    const other = mount(); other.click("자동승인"); await flush(); await flush();
+    expect(other.text()).not.toContain("담당 세션 승인 카드 대리 결정");
+  });
 
   it("GET policy_id가 있으면 PUT 본문에 expected_policy_id(문자열 또는 null)를 포함해 동시 변경을 검증한다", async () => {
     const withNullPolicyId = { ...off, policy_id: null };
@@ -256,6 +380,7 @@ describe("세션 자동승인 설정 카드", () => {
     expect(request.mock.calls.filter(([, options]) => options?.method === "PUT")).toHaveLength(0);
     expect(card.button("켜기").props.disabled).toBe(true);
     expect(card.text()).toContain("자동승인 상태를 불러오지 못했습니다");
+    expect(card.text()).not.toContain("설정은 저장했습니다.");
   });
 
   it("단건 저장 409 충돌은 초안을 폐기하고 GET으로 최신 설정을 조회한다", async () => {
@@ -933,8 +1058,8 @@ describe("세션 자동승인 설정 카드", () => {
     await flush();
     card.click("켜기");
     await flush();
-    expect(card.text()).toContain("꺼짐");
-    expect(card.button("켜기").props.disabled).toBe(true);
+    expect(card.text()).toContain("켜짐");
+    expect(card.button("갱신").props.disabled).toBe(true);
     card.click("다시 시도");
     await flush();
     expect(request).toHaveBeenNthCalledWith(4, policyPath, expect.objectContaining({ cache: "no-store" }));
