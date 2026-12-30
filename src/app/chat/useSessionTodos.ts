@@ -7,7 +7,7 @@ type TodoStatus = ChatTodoItem["status"];
 export interface TodoEditError { id: string; message: string }
 
 function todoListPath(sessionId: string, offset: number): string {
-  const base = `/chat/sessions/${sessionId}/todos?include_completed=true&cleanup_stale=true&limit=${TODO_PAGE_SIZE}`;
+  const base = `/chat/sessions/${sessionId}/todos?include_completed=true&limit=${TODO_PAGE_SIZE}`;
   return offset > 0 ? `${base}&offset=${offset}` : base;
 }
 
