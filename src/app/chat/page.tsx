@@ -12,6 +12,7 @@ import ChatSidebar from "./ChatSidebar";
 import SessionEffortControl from "./SessionEffortControl";
 import { agyDisplayName, groupAgyModels } from "@/lib/agyModelDisplay";
 import SessionAutoApproveCard from "@/components/chat/SessionAutoApproveCard";
+import QueuedRelayList from "@/components/chat/QueuedRelayList";
 import AutoApproveExpiredCard from "@/components/chat/AutoApproveExpiredCard";
 import InterruptReceiptCard from "./InterruptReceiptCard";
 import { useInterruptLifecycle } from "./useInterruptLifecycle";
@@ -14486,6 +14487,7 @@ export default function ChatPage() {
           {screenSize !== "mobile" && <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "8px", gap: "8px" }}>
             <ChatOpsDock activeSessionId={activeSession?.id || null} screenSize={screenSize} />
           </div>}
+          <QueuedRelayList key={activeSession?.id ?? "no-session"} sessionId={activeSession?.id ?? null} />
           {responseMode === "plan" && (
             <div
               data-testid="chat-response-mode-plan-hint"

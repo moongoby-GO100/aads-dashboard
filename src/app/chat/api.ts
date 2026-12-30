@@ -78,6 +78,24 @@ export class ChatApiError extends Error {
   }
 }
 
+export interface QueuedRelay {
+  id: string;
+  target_title: string | null;
+  question: string;
+  created_at: string;
+  waiting_reasons: string[];
+}
+
+export function getQueuedRelays(sessionId: string, signal?: AbortSignal) {
+  return chatApi<{ relays: QueuedRelay[] }>(`/chat/sessions/${encodeURIComponent(sessionId)}/relays/queued`, { signal, cache: "no-store" }, { softAuth: true });
+}
+
+export function cancelQueuedRelay(sessionId: string, relayId: string, reason: string) {
+  return chatApi<{ status: string; message?: string }>(`/chat/sessions/${encodeURIComponent(sessionId)}/relays/${encodeURIComponent(relayId)}/cancel`, {
+    method: "POST", body: JSON.stringify({ reason }),
+  }, { softAuth: true });
+}
+
 export interface ChatApiOptions {
   /**
    * 관리자 전용처럼 "이 요청만" 권한이 없을 수 있는 조회용. true 면 401/403 을
