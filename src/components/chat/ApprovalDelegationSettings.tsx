@@ -77,7 +77,7 @@ export type ApprovedSecretChangeRef = {
   id: string;
   label?: string;
   project?: string;
-  service?: string;
+  service?: string | null;
 };
 
 export type DelegationGrant = {
@@ -179,7 +179,8 @@ function approvedRefsForProject(refs: readonly ApprovedSecretChangeRef[] | undef
     ref && typeof ref.id === "string" && UUID_RE.test(ref.id)
     && typeof ref.project === "string" && PROJECT_KEY_RE.test(ref.project.toUpperCase())
     && (ref.label === undefined || typeof ref.label === "string")
-    && (ref.service === undefined || (typeof ref.service === "string" && SERVICE_ID_RE.test(ref.service)))
+    && (ref.service == null || (typeof ref.service === "string" && SERVICE_ID_RE.test(ref.service)
+      && !WILDCARD_RE.test(ref.service) && !RAW_SECRET_LIKE_RE.test(ref.service)))
   )) return [];
   if (new Set(refs.map(ref => ref.id.toLowerCase())).size !== refs.length) return [];
   return refs.filter(ref => ref.project?.toUpperCase() === project);
@@ -364,10 +365,10 @@ export function validateAndBuildGrant(
   // service (required for deploy / rollback)
   const needsService = requiresService(actions);
   const trimmedService = draft.service.trim();
-  const service = needsService ? trimmedService : null;
+  let service: string | null = needsService ? trimmedService : null;
   if (needsService && !service) {
     errors.push("배포(deploy) 또는 롤백(rollback) 위임 시 대상 서비스(service)를 반드시 지정해야 합니다.");
-  } else if (service !== null && (!SERVICE_ID_RE.test(service) || WILDCARD_RE.test(service))) {
+  } else if (service !== null && (!SERVICE_ID_RE.test(service) || WILDCARD_RE.test(service) || RAW_SECRET_LIKE_RE.test(service))) {
     errors.push("대상 서비스(service) 이름 형식이 올바르지 않습니다.");
   }
 
@@ -384,10 +385,12 @@ export function validateAndBuildGrant(
       errors.push("승인된 비밀 변경 참조(secret_change_id)는 UUID 형식이어야 합니다.");
     } else {
       const matched = approvedRefsForProject(options.approvedSecretChanges, project).find(
-        ref => ref.id === secretChangeId && (!service || !ref.service || ref.service === service),
+        ref => ref.id === secretChangeId && (!needsService || ref.service === service),
       );
       if (!matched) {
         errors.push("선택한 프로젝트에서 이미 건별로 승인된 비밀 변경 참조(secret_change_id)만 선택할 수 있습니다.");
+      } else if (!needsService) {
+        service = matched.service ?? null;
       }
     }
   }
@@ -1361,7 +1364,7 @@ export default function ApprovalDelegationSettings({
                 <option value="">승인된 비밀 변경 건 선택</option>
                 {approvedRefs.map(ref => (
                   <option key={ref.id} value={ref.id}>
-                    {ref.label ? `${ref.label} (${ref.id})` : ref.id}
+                    {ref.id} · 서비스: {ref.service ?? "미지정"}
                   </option>
                 ))}
               </select>
@@ -1468,7 +1471,7 @@ export default function ApprovalDelegationSettings({
               </div>
               <div>
                 만료 시각: {formatKst(validation.grant.expires_at)} · 최대 횟수: {validation.grant.max_count}회 · 재시도 상한: {validation.grant.retry_limit}회 · 비용 상한: ${validation.grant.cost_limit_usd}
-                {validation.grant.service ? ` · 서비스: ${validation.grant.service}` : ""}
+                {validation.grant.secret_change_id || validation.grant.service ? ` · 서비스: ${validation.grant.service ?? "미지정"}` : ""}
                 {validation.grant.secret_change_id ? ` · 승인 비밀변경 참조: ${validation.grant.secret_change_id}` : ""}
                 {validation.grant.models.length > 0 ? ` · 대체 모델: ${validation.grant.models.join(", ")}` : ""}
               </div>

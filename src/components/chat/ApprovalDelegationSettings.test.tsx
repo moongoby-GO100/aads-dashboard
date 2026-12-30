@@ -584,7 +584,7 @@ describe("조건부 사전 위임 및 긴급 중지 (ApprovalDelegationSettings)
     const check = (fields: Partial<DelegationDraftInput>, pinnedExpiresAt?: string) =>
       validateAndBuildGrant({ ...draft, ...fields }, {
         connectedActions: DELEGATION_ACTIONS, nowMs, pinnedExpiresAt,
-        approvedSecretChanges: [{ id: secretId, project: "AADS" }],
+        approvedSecretChanges: [{ id: secretId, project: "AADS", service: "a".repeat(128) }],
       }).grant;
     const sessions = Array.from({ length: 100 }, (_, i) => sessionId.slice(0, -3) + String(i).padStart(3, "0"));
     const models = Array.from({ length: 20 }, (_, i) => `provider/model:${i}`);
@@ -612,6 +612,60 @@ describe("조건부 사전 위임 및 긴급 중지 (ApprovalDelegationSettings)
     }
     expect(check({}, new Date(expiry + 1).toISOString())).toBeNull();
     expect(check({}, new Date(nowMs).toISOString())).toBeNull();
+  });
+
+  it("교체 참조의 서비스만 자동 사용하고 복합 위임은 서비스가 정확히 일치해야 한다", () => {
+    const draft: DelegationDraftInput = {
+      project: "AADS", sessionIds: [sessionId], goalId: "", actions: ["rotate_secret"],
+      service: "ignored", secretChangeId: secretId, retryLimitRaw: "0", costLimitRaw: "0",
+      models: [], durationMode: "preset", durationHours: 1, customExpiresAt: "", maxCountRaw: "1",
+    };
+    const check = (fields: Partial<DelegationDraftInput>, refs: { id: string; project: string; service?: string | null }[]) =>
+      validateAndBuildGrant({ ...draft, ...fields }, { connectedActions: DELEGATION_ACTIONS, approvedSecretChanges: refs }).grant;
+    const ref = { id: secretId, project: "AADS", service: "api" };
+    expect(check({}, [ref])).toMatchObject({ service: "api", secret_change_id: secretId });
+    expect(check({}, [{ ...ref, service: null }])).toMatchObject({ service: null });
+    for (const action of ["deploy", "rollback"] as const) {
+      const fields = { actions: [action, "rotate_secret"] as DelegationDraftInput["actions"], service: "api" };
+      expect(check(fields, [ref])).toMatchObject({ service: "api" });
+      for (const service of [undefined, null, "web", "API"]) expect(check(fields, [{ ...ref, service }])).toBeNull();
+    }
+    for (const service of ["any", "*", "sk-secret", "https://example.com"]) expect(check({}, [{ ...ref, service }])).toBeNull();
+    expect(check({}, [ref, { ...ref, id: secretId.toUpperCase() }])).toBeNull();
+    expect(check({}, [{ ...ref, project: "GO100" }])).toBeNull();
+    expect(check({}, [])).toBeNull();
+  });
+
+  it("참조와 서비스 변경은 동의를 무효화하고 확인한 서비스만 POST한다", async () => {
+    const state = { paused: false, version: "v1", items: [], connected_actions: ["rotate_secret", "deploy"],
+      approved_secret_changes: [{ id: secretId, project: "AADS", service: "api" }, { id: goalId, project: "AADS", service: "web" }] };
+    apiMock.getDelegations.mockResolvedValue(state);
+    const ui = mountDelegation();
+    await flush();
+    ui.checkbox("(rotate_secret)")!.props.onChange?.({ target: { checked: true } });
+    ui.inputByLabel("승인된 비밀 변경 참조 (secret_change_id, 필수)")!.props.onChange?.({ target: { value: secretId } });
+    expect(ui.text()).toContain("서비스: api");
+    ui.checkbox("사전 위임하며")!.props.onChange?.({ target: { checked: true } });
+    const oldSave = ui.button("사전 위임 저장")!;
+    ui.inputByLabel("승인된 비밀 변경 참조 (secret_change_id, 필수)")!.props.onChange?.({ target: { value: goalId } });
+    oldSave.props.onClick?.();
+    expect(ui.checkbox("사전 위임하며")!.props.checked).toBe(false);
+    expect(apiMock.postDelegations).not.toHaveBeenCalled();
+    ui.checkbox("사전 위임하며")!.props.onChange?.({ target: { checked: true } });
+    ui.click("사전 위임 저장");
+    await flush();
+    expect(JSON.parse(apiMock.postDelegations.mock.calls[0][1].body)).toMatchObject({ grant: { secret_change_id: goalId, service: "web" } });
+
+    ui.checkbox("(rotate_secret)")!.props.onChange?.({ target: { checked: true } });
+    ui.checkbox("(deploy)")!.props.onChange?.({ target: { checked: true } });
+    ui.inputByLabel("대상 서비스 (deploy·rollback 필수)")!.props.onChange?.({ target: { value: "api" } });
+    ui.inputByLabel("승인된 비밀 변경 참조 (secret_change_id, 필수)")!.props.onChange?.({ target: { value: secretId } });
+    ui.checkbox("사전 위임하며")!.props.onChange?.({ target: { checked: true } });
+    const previousSave = ui.button("사전 위임 저장")!;
+    ui.inputByLabel("대상 서비스 (deploy·rollback 필수)")!.props.onChange?.({ target: { value: "web" } });
+    previousSave.props.onClick?.();
+    expect(ui.checkbox("사전 위임하며")!.props.checked).toBe(false);
+    expect(apiMock.postDelegations).toHaveBeenCalledTimes(1);
   });
 
   it("필드 엄격 검증: 기간·횟수·대상 한정, service, models, retry_limit, cost_limit_usd 및 승인된 secret_change_id만 허용한다", () => {
