@@ -1,7 +1,6 @@
 import type { ReactNode } from "react";
 import { beforeEach, describe, expect, it, vi, type Mock } from "vitest";
 import { ChatApiError } from "@/app/chat/api";
-import AutoApprovalHistoryView from "./AutoApprovalHistoryView";
 
 const path = "/chat/sessions/session-1/auto-approvals";
 const decidedAt = "2026-12-04T15:05:00Z";
@@ -26,6 +25,13 @@ function page(items: HistoryItem[] = [first], scope: "session" | "all" = "sessio
 }
 
 const flush = () => new Promise<void>(resolve => setImmediate(resolve));
+
+// The shared hook harness registers these cases when this file is run directly.
+// When imported by the harness, it registers them itself.
+if (expect.getState().testPath?.endsWith("AutoApprovalHistoryView.test.tsx")) {
+  await import("./SessionAutoApproveCard.test");
+}
+const { default: AutoApprovalHistoryView } = await import("./AutoApprovalHistoryView");
 
 export function registerAutoApprovalHistoryTests(
   mount: (render: () => ReactNode) => { click: (name: string) => void; text: () => string },

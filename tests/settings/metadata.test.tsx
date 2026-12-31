@@ -27,7 +27,7 @@ describe("provider metadata evidence", () => {
   });
 
   it.each([
-    ["unsupported", "조회 미지원"], ["collection_failed", "수집 실패"], ["not_measured", "미측정"],
+    ["unsupported", "조회 미지원"], ["collection_failed", "수집 실패"], ["not_measured", "수집 중"],
   ] as const)("distinguishes quota state %s", (usage_status, expected) => {
     const html = renderToStaticMarkup(<HostAccountUsage account={{ state: "ok", usage_status }} />);
     expect(html).toContain(expected);
@@ -38,17 +38,17 @@ describe("provider metadata evidence", () => {
   it("does not turn absent or invalid quota into zero", () => {
     for (const used_percent of [null, NaN, Infinity, -1, 101]) {
       const html = renderToStaticMarkup(<HostAccountUsage account={{ state: "ok", usage_status: "available", usage_collected_at: "2026-11-01T23:00:00Z", windows: [{ window_minutes: 300, used_percent, resets_at: null }] }} />);
-      expect(html).toContain("유효한 수집 기록 없음");
+      expect(html).toContain("구독 사용량 미측정");
     }
   });
 
   it("shows measured quota, remaining quota, reset and collection time in KST", () => {
-    const html = renderToStaticMarkup(<HostAccountUsage account={{ state: "ok", usage_status: "available", usage_collected_at: "2026-11-01T23:00:00Z", windows: [{ window_minutes: 300, used_percent: 35, resets_at: "2026-11-02T02:00:00Z" }] }} />);
-    expect(html).toContain("35.0%");
-    expect(html).toContain("65.0%");
+    const html = renderToStaticMarkup(<HostAccountUsage account={{ state: "ok", usage_status: "available", usage_collected_at: "2026-11-01T23:00:00Z", groups: [{ name: "Gemini", models: [], windows: [{ period: "weekly", used_percent: 35, remaining_percent: 65, reset_at: "2026-11-02T02:00:00Z", stale: false }] }] }} />);
+    expect(html).toContain('aria-valuenow="35"');
+    expect(html).toContain("65.0% 남음");
     expect(html).toContain("리셋");
     expect(html).toContain("수집");
-    expect(html.match(/KST/g)).toHaveLength(2);
+    expect(html.match(/KST/g)).toHaveLength(1);
   });
 
   it("keeps login and relay failures distinct from quota availability", () => {
