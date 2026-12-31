@@ -563,6 +563,7 @@ export default function AgentVaultPage() {
               ["secrets", "서버 비밀값"],
             ].map(([id, labelText]) => (
               <button
+                type="button"
                 key={id}
                 onClick={() => setActiveTab(id as "accounts" | "new" | "import" | "logs" | "secrets")}
                 className={`rounded px-3 py-2 text-sm font-medium${id === "secrets" ? " min-h-11" : ""}`}
