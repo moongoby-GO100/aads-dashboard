@@ -1,5 +1,6 @@
 // AADS-dashboard-rebuild: refactored
 "use client";
+import { endDirectSend, hasNewFinalAi as isNewFinalAi, isDirectSendProtected, type DirectSend } from "@/features/chat/turn-status/turnStatus";
 import { type SessionCanonicalDocument } from "@/lib/canonicalDocumentWorkflow";
 
 import DesignIntakeCard from "@/components/chat/DesignIntakeCard";
@@ -5906,6 +5907,7 @@ export default function ChatPage() {
   const mergeCooldownUntilRef = useRef(0);  // 2번: rate_limited 메시지 감지 시 자동 폴링 활성 추적
   const finalizingRef = useRef(false);  // finalization lock — SSE done과 polling 경합 방지
   const [expandedDupeGroups, setExpandedDupeGroups] = useState<Set<string>>(new Set());  // 4번: 중복 메시지 그룹 펼침 상태
+  const directSendRef = useRef<DirectSend | null>(null);
   const currentExecutionIdRef = useRef<string | null>(null);
   const finalizationTimeoutIdsRef = useRef<ReturnType<typeof setTimeout>[]>([]);
   const executionAttachAbortRef = useRef<AbortController | null>(null);
@@ -7993,7 +7995,7 @@ export default function ChatPage() {
           return;
         }
         // SSE 끊김 감지: 서버 is_streaming=false + 프론트 streaming=true
-        if (!ss.is_streaming && !ss.just_completed && _streaming) {
+        if (!ss.is_streaming && !ss.just_completed && _streaming && !isDirectSendProtected(directSendRef.current, sid, Date.now())) {
           if (finalizingRef.current) {
             void mergeLatestAssistantFromServer(sid);
             return;
@@ -8143,7 +8145,7 @@ export default function ChatPage() {
         if (_waitingBg) {
           const hasPlaceholder = rawLatest.some((m) => m.intent === "streaming_placeholder");
           const _latestFinalAi = rawLatest.find((m) => isFinalAssistantMessage(m));
-          const hasNewFinalAi = _latestFinalAi && _latestFinalAi.id !== lastToastedAiIdRef.current;
+          const hasNewFinalAi = isNewFinalAi(_latestFinalAi?.id, lastToastedAiIdRef.current, ss?.is_streaming, isDirectSendProtected(directSendRef.current, sid, Date.now()));
           // PERF: AI 메시지 도착 즉시 waitingBgResponse 해제 (placeholder 잔존 여부 무관)
           if (hasNewFinalAi) {
             rateLimitedPollRef.current = false;  // 2번: rate_limited 해소 시 ref 초기화
@@ -8810,6 +8812,9 @@ export default function ChatPage() {
 
     // 이 요청의 세션 ID 캡처 — 세션 전환 감지용
     const requestSessionId = sessionId;
+    const directSend: DirectSend = { sessionId: requestSessionId, startedAt: Date.now(), alive: true, confirmed: false };
+    directSendRef.current = directSend;
+    const endSend = () => { directSendRef.current = endDirectSend(directSendRef.current, directSend); };
     const isStale = () => activeSessionRef.current !== requestSessionId;
 
     const _capturedReplyTo = replyToMessageRef.current;
@@ -8970,6 +8975,7 @@ export default function ChatPage() {
       });
 
       if (!res.ok) {
+        endSend();
         const statusCode = res.status;
         // 502/503/504: 서버 재시작/게이트웨이 오류 — 자동 재시도 (5초 간격, 최대 30회)
         if ((statusCode === 502 || statusCode === 503 || statusCode === 504) && (retryCount || 0) < INITIAL_GATEWAY_RETRY_LIMIT) {
@@ -9052,9 +9058,9 @@ export default function ChatPage() {
 
       while (true) {
         const { done, value } = await reader.read();
-        if (done) break;
+        if (done) { endSend(); break; }
         // 세션이 전환되었으면 남은 스트림 무시
-        if (isStale()) { reader.cancel(); break; }
+        if (isStale()) { endSend(); reader.cancel(); break; }
         for (const parsedEvent of directEventStream.push(value)) {
           if (isStale()) break;
           if (parsedEvent.status !== "applied") continue;
@@ -9081,6 +9087,7 @@ export default function ChatPage() {
               }).catch(() => { /* normal history polling remains the fallback */ });
               // SSE 재연결 프로토콜: stream_id 저장 (복구 시 사용)
               if (ev.execution_id) {
+                directSend.confirmed = true;
                 currentExecutionIdRef.current = ev.execution_id;
                 setMessagesPreservingViewport((prev) => prev.map((m) =>
                   m.intent === "streaming_placeholder" ? { ...m, execution_id: ev.execution_id } : m,
@@ -9522,6 +9529,7 @@ export default function ChatPage() {
         if (retryableStreamErrorHandled) break;
         if (streamGotFinal) break; // done 이벤트 수신 → while 루프 탈출
       }
+      endSend();
       directEventStream.finish();
       if (!streamGotFinal && !isStale()) chatRuntimeRef.current.setTransport("reconnecting", "direct");
 
@@ -9630,6 +9638,7 @@ export default function ChatPage() {
         setToolStatus(null);
       }
     } catch (e: unknown) {
+      endSend();
       streamGotFinal = false;
       const err = e as Error;
       const isAbort = err.name === "AbortError";
@@ -9908,6 +9917,7 @@ export default function ChatPage() {
         ]);
       }
     } finally {
+      endSend();
       clearTimeout(sseTimeout);
       clearTimeout(maxStreamTimeout);
       registerMockupIntake();
